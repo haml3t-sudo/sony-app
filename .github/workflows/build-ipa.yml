@@ -7,14 +7,15 @@ on:
 
 jobs:
   build:
-    # Xcode 15.x is the last line that reliably builds for iOS 12 (iPad iOS 12.5.8).
-    runs-on: macos-14
+    # macos-14 (Xcode 15) runners are retired; Xcode 16.x still accepts an iOS 12 deployment target.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode 15
+      - name: Select Xcode 16
         run: |
-          XC=$(ls -d /Applications/Xcode_15*.app | sort -V | tail -1)
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_16*.app | grep -v -i beta | sort -V | tail -1)
           echo "Using $XC"
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version

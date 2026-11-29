@@ -33,4 +33,4 @@ The app must stay open with the screen on, because iOS closes the server in the 
 ```
 brew install xcodegen && xcodegen generate && open FilmLab.xcodeproj
 ```
-Use Xcode 15.x: Xcode 16+ officially requires iOS 15+.
+CI builds with Xcode 16.x (still allows an iOS 12 target).
