@@ -357,6 +357,8 @@ final class EditorViewController: UIViewController {
 
         iPad: Ayarlar → Wi-Fi → kameranın DIRECT-… ağına bağlanın,
         sonra bu uygulamayı açın. Deklanşöre basınca fotoğraf gelir.
+
+        Uygulama kapalıyken çekilenler: Galeri → İçe aktar.
         """
     }
 

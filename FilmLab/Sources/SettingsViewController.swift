@@ -7,6 +7,9 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
     private let camSwitch = UISwitch()
     private let autoSwitch = UISwitch()
     private let hostField = UITextField()
+    private let ssidField = UITextField()
+    private let wifiPassField = UITextField()
+    private let joinResult = UILabel()
     private let logLabel = UILabel()
     private let wmField = UITextField()
     private let lensField = UITextField()
@@ -51,6 +54,20 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         section("Kamera bağlantısı (Wi-Fi Direct · PC Uzaktan)")
         row("Kamera bağlantısı açık", camSwitch, s.cameraEnabled)
         row("Yeni fotoğrafı otomatik aç", autoSwitch, s.autoOpen)
+        field(ssidField, "Kamera Wi-Fi adı (DIRECT-…)", s.cameraSSID)
+        field(wifiPassField, "Kamera Wi-Fi şifresi", s.cameraPass)
+        let joinButton = UIButton(type: .system)
+        joinButton.setTitle("Kamera Wi-Fi'sine şimdi bağlan", for: .normal)
+        joinButton.tintColor = Theme.cyan
+        joinButton.addTarget(self, action: #selector(joinNow), for: .touchUpInside)
+        stack.addArrangedSubview(joinButton)
+        joinResult.numberOfLines = 0
+        joinResult.textColor = Theme.dim
+        joinResult.font = UIFont.systemFont(ofSize: 12)
+        joinResult.text = WifiJoiner.lastResult.isEmpty
+            ? "Bir kez girin: uygulama her açılışta kameranın ağına kendisi katılır (Ayarlar → Wi-Fi'ye gitmeden)."
+            : WifiJoiner.lastResult
+        stack.addArrangedSubview(joinResult)
         field(hostField, "Kamera IP (boş = otomatik)", s.cameraHost, keyboard: .numbersAndPunctuation)
 
         section("A6700 kurulum (bir kez)")
@@ -128,6 +145,18 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         stack.addArrangedSubview(r)
     }
 
+    @objc private func joinNow() {
+        view.endEditing(true)
+        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespaces)
+        s.cameraPass = wifiPassField.text ?? ""
+        joinResult.text = "Bağlanılıyor…"
+        WifiJoiner.joinIfNeeded(force: true) { [weak self] msg in
+            self?.joinResult.text = msg
+            CameraLink.shared.stop()
+            if AppSettings.shared.cameraEnabled { CameraLink.shared.start() }
+        }
+    }
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); return true }
 
     @objc private func done() {
@@ -138,6 +167,8 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         s.cameraEnabled = camSwitch.isOn
         s.autoOpen = autoSwitch.isOn
         s.cameraHost = (hostField.text ?? "").trimmingCharacters(in: .whitespaces)
+        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespaces)
+        s.cameraPass = wifiPassField.text ?? ""
         dismiss(animated: true) { self.onClose?() }
     }
 }

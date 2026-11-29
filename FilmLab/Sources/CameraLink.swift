@@ -30,6 +30,9 @@ final class CameraLink {
         NotificationCenter.default.post(name: .newCameraPhoto, object: url)
     }
 
+    /// Called (main queue) when no camera answered, e.g. the phone is not on the camera's Wi-Fi.
+    var onCameraUnreachable: (() -> Void)? = { WifiJoiner.joinIfNeeded() }
+
     private let lock = NSLock()
     private var running = false
     private var generation = 0
@@ -102,6 +105,7 @@ final class CameraLink {
                 if alive(gen) {
                     log("Hata: \(error)")
                     setState(.failed("\(error)"))
+                    if case PTPError.notFound = error { DispatchQueue.main.async { self.onCameraUnreachable?() } }
                 }
             }
             teardown()

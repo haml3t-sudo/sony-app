@@ -45,6 +45,15 @@ A native iOS app (UIKit, Swift 5, **iOS 12.0+**). It receives photos from a Sony
 - Install: Sideloadly + free Apple ID (re-sign every 7 days). On iOS 16+ turn on Developer Mode, trust the profile, and allow Local Network access.
 - Sideloadly is not signed by Apple. Gatekeeper blocks it until you use Settings → Privacy & Security → "Open Anyway".
 
+## Photos shot while the app was closed
+- PC Remote only delivers shots taken while the link is up. The camera's Fn "send to smartphone" uses Sony Creators' App, a closed protocol that FilmLab cannot receive. On the camera this gives "Yürütülemiyor" (cannot execute) while PC Remote is active.
+- Gallery → "İçe aktar" imports from Photos (PHPicker on iOS 14+, UIImagePickerController on iOS 12) or from Files. The original bytes are copied, so EXIF is kept. Duplicates (same name and size) are skipped.
+
+## Automatic Wi-Fi join
+- `WifiJoiner` (NEHotspotConfiguration) uses the SSID and password entered once in Settings. It joins the camera network when the app comes to the foreground and when no camera answers (throttled to every 20 s).
+- It needs the `com.apple.developer.networking.HotspotConfiguration` entitlement. CI ad-hoc signs the app with `FilmLab/FilmLab.entitlements` so Sideloadly can carry the entitlement over.
+- Not verified: whether a free Apple ID (Personal Team) grants this entitlement. If it does not, the error is shown in Settings and the log, and the user joins manually.
+
 ## Open items / known issues
 - Test on the iPad Air 1: launch, memory use with "Full" export size, and a real a6700 shutter press.
 - "Save to Photos" re-encodes the JPEG through `UIImage`, so EXIF is lost (`SendViewController`).

@@ -121,6 +121,9 @@ final class AppSettings {
 
     var cameraEnabled: Bool { get { return d.bool(forKey: "cameraEnabled") } set { d.set(newValue, forKey: "cameraEnabled") } }
     /// Manual camera IP; empty = automatic (Wi-Fi Direct gateway)
+    /// Camera Wi-Fi Direct SSID / password (from PC Remote Function → Wi-Fi Direct Info.)
+    var cameraSSID: String { get { return d.string(forKey: "cameraSSID") ?? "" } set { d.set(newValue, forKey: "cameraSSID") } }
+    var cameraPass: String { get { return d.string(forKey: "cameraPass") ?? "" } set { d.set(newValue, forKey: "cameraPass") } }
     var cameraHost: String { get { return d.string(forKey: "cameraHost") ?? "" } set { d.set(newValue, forKey: "cameraHost") } }
     var watermark: String { get { return d.string(forKey: "watermark") ?? "" } set { d.set(newValue, forKey: "watermark") } }
     /// 0 = full resolution

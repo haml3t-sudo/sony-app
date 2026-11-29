@@ -21,6 +21,7 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
         nb?.tintColor = Theme.accent
         nb?.titleTextAttributes = [.foregroundColor: Theme.text]
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Kapat", style: .done, target: self, action: #selector(close))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "İçe aktar", style: .plain, target: self, action: #selector(importPhotos))
         seg.selectedSegmentIndex = 0
         seg.tintColor = Theme.accent
         seg.addTarget(self, action: #selector(reload), for: .valueChanged)
@@ -45,6 +46,15 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func close() { dismiss(animated: true) }
+
+    @objc private func importPhotos() {
+        let anchor = navigationController?.navigationBar ?? view!
+        PhotoImporter.present(from: self, sourceView: anchor) { [weak self] n in
+            guard let self = self else { return }
+            self.toast(n > 0 ? "\(n) fotoğraf eklendi" : "Yeni fotoğraf eklenmedi")
+            if n > 0 { self.seg.selectedSegmentIndex = 1; self.reload() }
+        }
+    }
 
     @objc private func reload() {
         let s = PhotoStore.shared

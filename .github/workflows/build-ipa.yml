@@ -36,6 +36,13 @@ jobs:
         run: |
           mkdir -p build/Payload
           cp -R build/FilmLab.xcarchive/Products/Applications/FilmLab.app build/Payload/
+          # Ad-hoc sign with the entitlements so sideloading tools (Sideloadly) can carry them over
+          # (Hotspot Configuration = join the camera's Wi-Fi from inside the app).
+          if [ -d build/Payload/FilmLab.app/Frameworks ]; then
+            find build/Payload/FilmLab.app/Frameworks -name "*.dylib" -exec codesign -f -s - {} \;
+          fi
+          codesign -f -s - --entitlements FilmLab/FilmLab.entitlements build/Payload/FilmLab.app
+          codesign -d --entitlements - build/Payload/FilmLab.app
           cd build && zip -qry FilmLab.ipa Payload
           ls -la FilmLab.ipa
 

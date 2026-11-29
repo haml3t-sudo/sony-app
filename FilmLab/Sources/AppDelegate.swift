@@ -17,7 +17,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         // iOS suspends sockets in the background → restart receivers whenever we come back.
-        if AppSettings.shared.cameraEnabled { CameraLink.shared.start() }
+        if AppSettings.shared.cameraEnabled {
+            WifiJoiner.joinIfNeeded()          // hop onto the camera's DIRECT-… network if it is around
+            CameraLink.shared.start()
+        }
         PeerShare.shared.start()
         application.isIdleTimerDisabled = true   // keep screen on: iOS drops the camera link when the screen locks
     }
