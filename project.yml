@@ -1,0 +1,57 @@
+name: FilmLab
+options:
+  bundleIdPrefix: com.filmlab
+  deploymentTarget:
+    iOS: "12.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ARCHS: arm64
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  FilmLab:
+    type: application
+    platform: iOS
+    sources:
+      - path: FilmLab/Sources
+      - path: FilmLab/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.filmlab.a6700
+        PRODUCT_NAME: FilmLab
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: FilmLab/Info.plist
+    info:
+      path: FilmLab/Info.plist
+      properties:
+        CFBundleDisplayName: FilmLab
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchStoryboardName: LaunchScreen
+        UIRequiresFullScreen: true
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: true
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: "Sony kameradan FTP ile fotoğraf almak ve yakındaki cihazlara göndermek için."
+        NSBonjourServices: ["_filmlab-share._tcp", "_filmlab-share._udp"]
+        NSPhotoLibraryAddUsageDescription: "Düzenlenen fotoğrafları Fotoğraflar'a kaydetmek için."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true

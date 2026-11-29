@@ -1,0 +1,44 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Xcode 15.x is the last line that reliably builds for iOS 12 (iPad iOS 12.5.8).
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 15
+        run: |
+          XC=$(ls -d /Applications/Xcode_15*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project FilmLab.xcodeproj -scheme FilmLab -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/FilmLab.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/FilmLab.xcarchive/Products/Applications/FilmLab.app build/Payload/
+          cd build && zip -qry FilmLab.ipa Payload
+          ls -la FilmLab.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FilmLab-ipa
+          path: build/FilmLab.ipa
