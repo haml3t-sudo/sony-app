@@ -36,7 +36,7 @@ final class EditorViewController: UIViewController {
         view.backgroundColor = Theme.bg
         buildUI()
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(updateStatus), name: .ftpStatusChanged, object: nil)
+        nc.addObserver(self, selector: #selector(updateStatus), name: .cameraStatusChanged, object: nil)
         nc.addObserver(self, selector: #selector(newCameraPhoto(_:)), name: .newCameraPhoto, object: nil)
         PeerShare.shared.onReceived = { [weak self] url, from in
             self?.toast("\(from) → fotoğraf geldi")
@@ -236,36 +236,34 @@ final class EditorViewController: UIViewController {
     }
 
     private func setupText() -> String {
-        let s = AppSettings.shared
-        let ip = NetUtil.wifiAddress() ?? "(Wi-Fi'ye bağlanın)"
         return """
         Henüz fotoğraf yok.
 
-        A6700 → MENU → Ağ → FTP Aktarım
-        Sunucu: \(ip)   Port: \(s.ftpPort)
-        Kullanıcı: \(s.ftpUser)   Şifre: \(s.ftpPass)
-        Pasif Mod: Açık · Güvenli Protokol: Kapalı
+        A6700: MENU → Ağ → Bğl./PC Uzaktan → PC Uzaktan Fonk.
+        • PC Uzaktan: Açık  • Wi-Fi Direct Bilg. → SSID / şifre
+        Ağ Seçeneği → Erişim Kimlik Doğr.: Kapalı
+        Uzaktan Çekim Ayarı → Kayıt Hedefi: Hedef+Kamera
 
-        Kamera ve bu cihaz aynı Wi-Fi'de olmalı.
-        Ayrıntılar: sağ üstteki ayarlar.
+        iPad: Ayarlar → Wi-Fi → kameranın DIRECT-… ağına bağlanın,
+        sonra bu uygulamayı açın. Deklanşöre basınca fotoğraf gelir.
         """
     }
 
     @objc private func updateStatus() {
-        let ftp = FTPServer.shared
-        switch ftp.state {
-        case .listening(let ip):
-            let connected = ftp.lastClient != nil
-            statusDot.backgroundColor = connected ? Theme.green : Theme.accent
-            statusLabel.text = connected
-                ? "Kamera bağlı · \(ftp.receivedCount) foto"
-                : "Kamera bekleniyor · \(ip):\(AppSettings.shared.ftpPort)"
+        let cam = CameraLink.shared
+        switch cam.state {
+        case .connected(let model, _):
+            statusDot.backgroundColor = Theme.green
+            statusLabel.text = "\(model) bağlı · \(cam.receivedCount) foto"
+        case .searching, .connecting:
+            statusDot.backgroundColor = Theme.accent
+            statusLabel.text = "Kamera aranıyor… (DIRECT-… Wi-Fi ağına bağlı olun)"
         case .failed(let e):
             statusDot.backgroundColor = Theme.red
-            statusLabel.text = "FTP hatası: \(e)"
+            statusLabel.text = e
         case .stopped:
             statusDot.backgroundColor = Theme.dim
-            statusLabel.text = "FTP kapalı"
+            statusLabel.text = "Kamera bağlantısı kapalı"
         }
         if item == nil { emptyLabel.text = setupText() }
     }
@@ -418,7 +416,8 @@ final class EditorViewController: UIViewController {
     @objc private func openSettings() {
         let s = SettingsViewController()
         s.onClose = { [weak self] in
-            FTPServer.shared.start()
+            CameraLink.shared.stop()
+            if AppSettings.shared.cameraEnabled { CameraLink.shared.start() }
             self?.updateStatus()
             self?.scheduleRender()
         }

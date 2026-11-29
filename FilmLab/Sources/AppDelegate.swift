@@ -17,9 +17,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         // iOS suspends sockets in the background → restart receivers whenever we come back.
-        FTPServer.shared.start()
+        if AppSettings.shared.cameraEnabled { CameraLink.shared.start() }
         PeerShare.shared.start()
-        application.isIdleTimerDisabled = true   // keep screen on while waiting for camera photos
+        application.isIdleTimerDisabled = true   // keep screen on: iOS drops the camera link when the screen locks
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
@@ -27,7 +27,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        FTPServer.shared.stop()
+        CameraLink.shared.stop()
         PeerShare.shared.stop()
     }
 }

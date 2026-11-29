@@ -4,11 +4,10 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
     var onClose: (() -> Void)?
     private let s = AppSettings.shared
     private let stack = UIStackView()
-    private let ftpSwitch = UISwitch()
+    private let camSwitch = UISwitch()
     private let autoSwitch = UISwitch()
-    private let portField = UITextField()
-    private let userField = UITextField()
-    private let passField = UITextField()
+    private let hostField = UITextField()
+    private let logLabel = UILabel()
     private let wmField = UITextField()
     private let lensField = UITextField()
     private let sizeSeg = UISegmentedControl(items: ["2048 px", "3600 px", "Tam (24MP)"])
@@ -49,34 +48,37 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         stack.addArrangedSubview(sizeSeg)
         note("Eski iPad'lerde (iOS 12) 'Tam' bellek yetmezliği yapabilir; 3600 önerilir.")
 
-        section("Kameradan alma (FTP sunucusu)")
-        row("FTP sunucusu açık", ftpSwitch, s.ftpEnabled)
+        section("Kamera bağlantısı (Wi-Fi Direct · PC Uzaktan)")
+        row("Kamera bağlantısı açık", camSwitch, s.cameraEnabled)
         row("Yeni fotoğrafı otomatik aç", autoSwitch, s.autoOpen)
-        field(portField, "Port", "\(s.ftpPort)", keyboard: .numberPad)
-        field(userField, "Kullanıcı", s.ftpUser)
-        field(passField, "Şifre", s.ftpPass)
+        field(hostField, "Kamera IP (boş = otomatik)", s.cameraHost, keyboard: .numbersAndPunctuation)
 
-        section("A6700 kurulum rehberi")
-        let ip = NetUtil.wifiAddress() ?? "(Wi-Fi bağlı değil)"
+        section("A6700 kurulum (bir kez)")
         note("""
-        1) Kamera ile bu cihaz aynı Wi-Fi ağında olsun.
-           Dışarıda: iPhone'da Kişisel Erişim Noktası'nı açın, kamerayı ve iPad'i ona bağlayın.
-        2) MENU → Ağ → FTP Aktarım Fonk. → Sunucu Ayarı → Sunucu 1:
-           • Ana bilgisayar adı: \(ip)
-           • Güvenli Protokol: Kapalı
-           • Port: \(s.ftpPort)
-           • Kullanıcı / Şifre: yukarıdaki değerler
-           • Pasif Mod: Açık
-           • Dizin: boş bırakın
-        3) FTP Aktarım Fonk.: Açık · Aktarma Hedefi: Sadece JPEG
-           (RAW dosyaları burada işlenmez; HEIF yerine JPEG önerilir.)
-        4) "Otomatik FTP Aktarımı: Açık" yaparsanız her çekim anında gelir.
-           Ya da Oynatma → FTP Aktarımı ile seçerek gönderin.
-        5) Bu uygulama açık ve ekran açık kalmalı (arka planda iOS bağlantıyı keser).
+        1) MENU → Ağ → Ağ Seçeneği → Erişim Kimlik Doğr. Ayarları → Erişim Kimlik Doğr.: Kapalı
+           (Açıkken kamera SSH ile şifreli kimlik doğrulama ister; bu uygulama desteklemiyor.)
+        2) MENU → Ağ → Bğl./PC Uzaktan → Uzaktan Çekim Ayarı:
+           • Fotoğraf Kayıt Hedefi: Hedef+Kamera (kartta da kalsın)
+           • Kayıt Görüntü Boyutu: Orijinal veya 2M
+           • RAW+J Kayıt Görüntüsü: Sadece JPEG
+        3) MENU → Ağ → Bğl./PC Uzaktan → PC Uzaktan Fonk. → PC Uzaktan: Açık
+           → Wi-Fi Direct Bilg.: SSID ve şifreyi görün.
+        4) iPad: Ayarlar → Wi-Fi → DIRECT-… ağına bağlanın (şifre bir kez girilir, iPad hatırlar).
+        5) Uygulamayı açın: üstteki nokta yeşile döner ("ILCE-6700 bağlı").
+           Artık kameranın deklanşörüne basın; fotoğraf iPad'e kendiliğinden gelir.
 
-        Telefona ve tablete gönderme: Kamera 'Sunucu 1'i iPad'e, 'Sunucu 2'yi iPhone'a ayarlayıp
-        seçebilirsiniz. Ya da fotoğrafı iPad'e alıp Gönder → yakındaki iPhone'u seçin.
+        • Kamera bir telefona (Creators' App) bağlıyken PC Uzaktan çalışmaz.
+        • Ekran kilitlenirse bağlantı kopar; uygulama açılınca kendiliğinden yeniden bağlanır.
+        • Menü adları kameranın dil ayarına göre biraz farklı olabilir.
         """)
+
+        section("Bağlantı günlüğü")
+        logLabel.numberOfLines = 0
+        logLabel.textColor = Theme.dim
+        logLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        logLabel.text = CameraLink.shared.logLines.suffix(30).joined(separator: "\n")
+        if logLabel.text?.isEmpty ?? true { logLabel.text = "(henüz kayıt yok)" }
+        stack.addArrangedSubview(logLabel)
 
         section("Dosyalar")
         note("Orijinaller Dosyalar uygulamasında: Bu iPad'de → FilmLab → Kamera / Gelen.")
@@ -133,11 +135,9 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         s.watermark = wmField.text ?? ""
         s.lensFallback = lensField.text ?? ""
         s.exportLong = [2048, 3600, 0][sizeSeg.selectedSegmentIndex]
-        s.ftpEnabled = ftpSwitch.isOn
+        s.cameraEnabled = camSwitch.isOn
         s.autoOpen = autoSwitch.isOn
-        if let p = Int(portField.text ?? ""), p > 0 && p < 65536 { s.ftpPort = p }
-        if let u = userField.text, !u.isEmpty { s.ftpUser = u }
-        if let p = passField.text, !p.isEmpty { s.ftpPass = p }
+        s.cameraHost = (hostField.text ?? "").trimmingCharacters(in: .whitespaces)
         dismiss(animated: true) { self.onClose?() }
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 extension Notification.Name {
     static let photosChanged = Notification.Name("photosChanged")
     static let newCameraPhoto = Notification.Name("newCameraPhoto")
-    static let ftpStatusChanged = Notification.Name("ftpStatusChanged")
+    static let cameraStatusChanged = Notification.Name("cameraStatusChanged")
 }
 
 enum PhotoBox: String { case camera = "Kamera", received = "Gelen" }
@@ -16,7 +16,7 @@ struct PhotoItem: Equatable {
     var id: String { return "\(box.rawValue)/\(name)" }
 }
 
-/// Files live in Documents/Kamera (FTP) and Documents/Gelen (other devices).
+/// Files live in Documents/Kamera (camera, PTP/IP) and Documents/Gelen (other devices).
 /// Documents is exposed in the Files app (UIFileSharingEnabled) so originals can be copied out.
 final class PhotoStore {
     static let shared = PhotoStore()
@@ -113,16 +113,15 @@ final class AppSettings {
 
     private init() {
         d.register(defaults: [
-            "ftpPort": 2121, "ftpUser": "sony", "ftpPass": "a6700", "ftpEnabled": true,
+            "cameraEnabled": true,
             "watermark": "@kullanici", "exportLong": 3600, "jpegQuality": 0.92,
             "autoOpen": true,
         ])
     }
 
-    var ftpPort: Int { get { return d.integer(forKey: "ftpPort") } set { d.set(newValue, forKey: "ftpPort") } }
-    var ftpUser: String { get { return d.string(forKey: "ftpUser") ?? "sony" } set { d.set(newValue, forKey: "ftpUser") } }
-    var ftpPass: String { get { return d.string(forKey: "ftpPass") ?? "a6700" } set { d.set(newValue, forKey: "ftpPass") } }
-    var ftpEnabled: Bool { get { return d.bool(forKey: "ftpEnabled") } set { d.set(newValue, forKey: "ftpEnabled") } }
+    var cameraEnabled: Bool { get { return d.bool(forKey: "cameraEnabled") } set { d.set(newValue, forKey: "cameraEnabled") } }
+    /// Manual camera IP; empty = automatic (Wi-Fi Direct gateway)
+    var cameraHost: String { get { return d.string(forKey: "cameraHost") ?? "" } set { d.set(newValue, forKey: "cameraHost") } }
     var watermark: String { get { return d.string(forKey: "watermark") ?? "" } set { d.set(newValue, forKey: "watermark") } }
     /// 0 = full resolution
     var exportLong: Int { get { return d.integer(forKey: "exportLong") } set { d.set(newValue, forKey: "exportLong") } }

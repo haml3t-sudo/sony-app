@@ -50,7 +50,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSLocalNetworkUsageDescription: "Sony kameradan FTP ile fotoğraf almak ve yakındaki cihazlara göndermek için."
+        NSLocalNetworkUsageDescription: "Sony kameraya Wi-Fi Direct (PC Uzaktan) ile bağlanıp çekilen fotoğrafları almak ve yakındaki cihazlara göndermek için."
         NSBonjourServices: ["_filmlab-share._tcp", "_filmlab-share._udp"]
         NSPhotoLibraryAddUsageDescription: "Düzenlenen fotoğrafları Fotoğraflar'a kaydetmek için."
         NSAppTransportSecurity:
