@@ -21,11 +21,17 @@ final class EditorViewController: UIViewController {
     private let filmStack = UIStackView()
     private var filmChips: [String: Chip] = [:]
     private let filmScroll = UIScrollView()
+    private let categorySeg = UISegmentedControl(items: FilmCategory.allCases.map { $0.title })
     private let adjustChip = Chip("Ayarlar")
+    private let effectsChip = Chip("Efektler")
     private let frameChip = Chip("Çerçeve")
+    private let dateChip = Chip("Tarih")
     private let infoChip = Chip("EXIF")
     private let wmChip = Chip("Filigran")
     private let adjustPanel = UIView()
+    private let effectsPanel = UIView()
+    private let printSeg = UISegmentedControl(items: ["Baskı yok", "Sinema baskı", "Sıcak kâğıt"])
+    private static let printIds = ["none", "p_cinema", "p_paper"]
     private var sliders: [String: SliderRow] = [:]
     private var actionButtons: [UIButton] = []
 
@@ -97,20 +103,21 @@ final class EditorViewController: UIViewController {
         imageBox.setContentHuggingPriority(.defaultLow, for: .vertical)
         imageBox.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-        // adjust panel
+        // adjust + effects panels
         buildAdjustPanel()
+        buildEffectsPanel()
 
-        // film chips
+        // film category + chips
+        categorySeg.tintColor = Theme.accent
+        categorySeg.selectedSegmentIndex = 0
+        categorySeg.addTarget(self, action: #selector(categoryChanged), for: .valueChanged)
+        let catBox = UIView()
+        catBox.addSubview(categorySeg)
+        categorySeg.pin(to: catBox, insets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12))
         filmStack.spacing = 8
         filmStack.isLayoutMarginsRelativeArrangement = true
         filmStack.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        for p in FilmPreset.all {
-            let c = Chip(p.name)
-            c.accessibilityIdentifier = p.id
-            c.addTarget(self, action: #selector(pickFilm(_:)), for: .touchUpInside)
-            filmChips[p.id] = c
-            filmStack.addArrangedSubview(c)
-        }
+        rebuildFilmChips()
         filmScroll.showsHorizontalScrollIndicator = false
         filmScroll.addSubview(filmStack)
         filmStack.translatesAutoresizingMaskIntoConstraints = false
@@ -125,16 +132,33 @@ final class EditorViewController: UIViewController {
 
         // bottom toggles
         adjustChip.onColor = Theme.cyan
+        effectsChip.onColor = Theme.cyan
         adjustChip.addTarget(self, action: #selector(toggleAdjust), for: .touchUpInside)
+        effectsChip.addTarget(self, action: #selector(toggleEffects), for: .touchUpInside)
         frameChip.addTarget(self, action: #selector(cycleFrame), for: .touchUpInside)
+        dateChip.addTarget(self, action: #selector(toggleDate), for: .touchUpInside)
         infoChip.addTarget(self, action: #selector(toggleInfo), for: .touchUpInside)
         wmChip.addTarget(self, action: #selector(toggleWatermark), for: .touchUpInside)
-        let toggles = UIStackView(arrangedSubviews: [adjustChip, frameChip, infoChip, wmChip, UIView()])
+        let toggles = UIStackView(arrangedSubviews: [adjustChip, effectsChip, frameChip, dateChip, infoChip, wmChip])
         toggles.spacing = 8
         toggles.isLayoutMarginsRelativeArrangement = true
         toggles.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        // horizontally scrollable so narrow iPhone screens never squeeze the chips
+        let toggleScroll = UIScrollView()
+        toggleScroll.showsHorizontalScrollIndicator = false
+        toggleScroll.addSubview(toggles)
+        toggles.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            toggles.leadingAnchor.constraint(equalTo: toggleScroll.leadingAnchor),
+            toggles.trailingAnchor.constraint(equalTo: toggleScroll.trailingAnchor),
+            toggles.topAnchor.constraint(equalTo: toggleScroll.topAnchor),
+            toggles.bottomAnchor.constraint(equalTo: toggleScroll.bottomAnchor),
+            toggles.heightAnchor.constraint(equalTo: toggleScroll.heightAnchor),
+            toggles.widthAnchor.constraint(greaterThanOrEqualTo: toggleScroll.widthAnchor),
+            toggleScroll.heightAnchor.constraint(equalToConstant: 36),
+        ])
 
-        let main = UIStackView(arrangedSubviews: [topBar, imageBox, adjustPanel, filmScroll, toggles])
+        let main = UIStackView(arrangedSubviews: [topBar, imageBox, adjustPanel, effectsPanel, catBox, filmScroll, toggleScroll])
         main.axis = .vertical
         main.spacing = 10
         view.addSubview(main)
@@ -148,6 +172,61 @@ final class EditorViewController: UIViewController {
             topBar.heightAnchor.constraint(equalToConstant: 44),
         ])
         adjustPanel.isHidden = true
+        effectsPanel.isHidden = true
+    }
+
+    private func addSlider(_ stack: UIStackView, _ key: String, _ name: String, _ mn: Float, _ mx: Float,
+                           fmt: ((Float) -> String)? = nil, apply: @escaping (inout EditSettings, Double) -> Void) {
+        let r = SliderRow(name, min: mn, max: mx)
+        if let f = fmt { r.format = f }
+        r.onChange = { [weak self] v in
+            guard let self = self else { return }
+            apply(&self.edits, Double(v)); self.editsChanged()
+        }
+        sliders[key] = r
+        stack.addArrangedSubview(r)
+    }
+
+    private func installPanel(_ panel: UIView, _ stack: UIStackView) {
+        panel.backgroundColor = Theme.panel
+        panel.layer.cornerRadius = 14
+        let scroll = UIScrollView()
+        panel.addSubview(scroll)
+        scroll.pin(to: panel, insets: UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14))
+        scroll.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor),
+            panel.heightAnchor.constraint(equalToConstant: 230),
+        ])
+    }
+
+    /// Dehancer-style film effects + Dazz-style artefacts.
+    private func buildEffectsPanel() {
+        let stack = UIStackView()
+        stack.axis = .vertical; stack.spacing = 10
+        let pct: (Float) -> String = { "\(Int($0))%" }
+        let signed: (Float) -> String = { String(format: "%+.0f", $0) }
+        addSlider(stack, "halation", "Halation (kırmızı hale)", 0, 100, fmt: pct) { $0.halation = $1 / 100 }
+        addSlider(stack, "bloom", "Bloom (parlama)", 0, 100, fmt: pct) { $0.bloom = $1 / 100 }
+        addSlider(stack, "leak", "Işık sızıntısı", 0, 100, fmt: pct) { $0.leak = $1 / 100 }
+        addSlider(stack, "dust", "Toz & çizik", 0, 100, fmt: pct) { $0.dust = $1 / 100 }
+        let cmyTitle = UILabel()
+        cmyTitle.text = "CMY renk kafası (baskı filtresi)"
+        cmyTitle.textColor = Theme.accent
+        cmyTitle.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        stack.addArrangedSubview(cmyTitle)
+        addSlider(stack, "cyan", "Camgöbeği (C)", -50, 50, fmt: signed) { $0.cyan = $1 }
+        addSlider(stack, "magenta", "Macenta (M)", -50, 50, fmt: signed) { $0.magenta = $1 }
+        addSlider(stack, "yellow", "Sarı (Y)", -50, 50, fmt: signed) { $0.yellow = $1 }
+        printSeg.tintColor = Theme.accent
+        printSeg.addTarget(self, action: #selector(printChanged), for: .valueChanged)
+        stack.addArrangedSubview(printSeg)
+        installPanel(effectsPanel, stack)
     }
 
     private func buildAdjustPanel() {
@@ -158,14 +237,7 @@ final class EditorViewController: UIViewController {
         stack.axis = .vertical; stack.spacing = 10
         func add(_ key: String, _ name: String, _ mn: Float, _ mx: Float, fmt: ((Float) -> String)? = nil,
                  apply: @escaping (inout EditSettings, Double) -> Void) {
-            let r = SliderRow(name, min: mn, max: mx)
-            if let f = fmt { r.format = f }
-            r.onChange = { [weak self] v in
-                guard let self = self else { return }
-                apply(&self.edits, Double(v)); self.editsChanged()
-            }
-            sliders[key] = r
-            stack.addArrangedSubview(r)
+            addSlider(stack, key, name, mn, mx, fmt: fmt, apply: apply)
         }
         let pct: (Float) -> String = { "\(Int($0))%" }
         add("strength", "Film yoğunluğu", 0, 100, fmt: pct) { $0.strength = $1 / 100 }
@@ -201,10 +273,49 @@ final class EditorViewController: UIViewController {
 
     // MARK: state → UI
 
+    /// Chip id of the current look: "retro:<id>" for retro bundles, else the film id.
+    private var selectedChipId: String { return edits.retro.isEmpty ? edits.film : "retro:" + edits.retro }
+
+    private func rebuildFilmChips() {
+        filmStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        filmChips.removeAll()
+        let cat = FilmCategory(rawValue: categorySeg.selectedSegmentIndex) ?? .color
+        let entries: [(String, String)] = cat == .retro
+            ? RetroPreset.all.map { ("retro:" + $0.id, $0.name) }
+            : FilmPreset.inCategory(cat).map { ($0.id, $0.name) }
+        for (id, name) in entries {
+            let c = Chip(name)
+            c.accessibilityIdentifier = id
+            c.addTarget(self, action: #selector(pickFilm(_:)), for: .touchUpInside)
+            c.isOn = id == selectedChipId
+            filmChips[id] = c
+            filmStack.addArrangedSubview(c)
+        }
+        filmScroll.setContentOffset(.zero, animated: false)
+    }
+
+    /// Shows the category that contains the current look.
+    private func selectCategoryForCurrentLook() {
+        let cat: FilmCategory = edits.retro.isEmpty ? edits.preset.category : .retro
+        if categorySeg.selectedSegmentIndex != cat.rawValue {
+            categorySeg.selectedSegmentIndex = cat.rawValue
+            rebuildFilmChips()
+        }
+    }
+
     private func syncControls() {
-        for (id, c) in filmChips { c.isOn = id == edits.film }
+        for (id, c) in filmChips { c.isOn = id == selectedChipId }
         frameChip.setTitle("Çerçeve: \(edits.frame.title)", for: .normal)
         frameChip.isOn = edits.frame != .none
+        dateChip.isOn = edits.dateStamp
+        printSeg.selectedSegmentIndex = EditorViewController.printIds.firstIndex(of: edits.print) ?? 0
+        sliders["halation"]?.set(edits.halation * 100)
+        sliders["bloom"]?.set(edits.bloom * 100)
+        sliders["leak"]?.set(edits.leak * 100)
+        sliders["dust"]?.set(edits.dust * 100)
+        sliders["cyan"]?.set(edits.cyan)
+        sliders["magenta"]?.set(edits.magenta)
+        sliders["yellow"]?.set(edits.yellow)
         infoChip.isOn = edits.showInfo
         wmChip.isOn = edits.watermarkOn
         let fav = item.map { PhotoStore.shared.isFavorite($0) } ?? false
@@ -222,7 +333,7 @@ final class EditorViewController: UIViewController {
         sliders["highlights"]?.set(edits.highlights)
         sliders["vignette"]?.set(edits.vignette * 100)
         actionButtons.forEach { $0.isEnabled = item != nil }
-        if let c = filmChips[edits.film] {
+        if let c = filmChips[selectedChipId] {
             filmScroll.scrollRectToVisible(c.frame.insetBy(dx: -40, dy: 0), animated: true)
         }
     }
@@ -274,6 +385,7 @@ final class EditorViewController: UIViewController {
         item = it
         edits = PhotoStore.shared.edits(for: it)
         emptyLabel.isHidden = true
+        selectCategoryForCurrentLook()
         syncControls()
         let maxPx = Int(min(1600, max(view.bounds.width, view.bounds.height) * UIScreen.main.scale))
         renderQueue.async { [weak self] in
@@ -302,12 +414,16 @@ final class EditorViewController: UIViewController {
         rendering = true
         let e = edits, inf = info
         let wm = e.watermarkOn ? AppSettings.shared.watermark : nil
+        let name = item?.name ?? ""
         renderQueue.async { [weak self] in
             let engine = FilmEngine.shared
-            let out = engine.render(engine.process(src, e)).map { FrameRenderer.compose($0, info: inf, settings: e, watermark: wm) }
+            let out = engine.render(engine.process(src, e, seed: FilmEngine.seed(for: name))).map {
+                FrameRenderer.compose($0, info: inf, settings: e, watermark: wm, seedName: name)
+            }
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                if let o = out { self.imageView.image = o }
+                // drop results of a photo that is no longer on screen
+                if let o = out, self.item?.name == name { self.imageView.image = o }
                 self.rendering = false
                 if self.pending { self.pending = false; self.scheduleRender() }
             }
@@ -318,16 +434,40 @@ final class EditorViewController: UIViewController {
 
     @objc private func pickFilm(_ sender: Chip) {
         guard let id = sender.accessibilityIdentifier else { return }
-        edits.film = id
-        edits.grain = nil  // take film default grain
+        if id.hasPrefix("retro:") {
+            let rid = String(id.dropFirst(6))
+            guard let r = RetroPreset.all.first(where: { $0.id == rid }) else { return }
+            edits.resetLook()
+            r.apply(&edits)
+            edits.retro = rid
+        } else {
+            edits.film = id
+            edits.retro = ""
+            edits.grain = nil  // take film default grain
+        }
         UISelectionFeedbackGenerator().selectionChanged()
         editsChanged()
     }
 
-    @objc private func toggleAdjust() {
-        adjustChip.isOn.toggle()
-        UIView.animate(withDuration: 0.2) { self.adjustPanel.isHidden = !self.adjustChip.isOn }
+    @objc private func categoryChanged() { rebuildFilmChips() }
+
+    @objc private func printChanged() {
+        edits.print = EditorViewController.printIds[max(0, printSeg.selectedSegmentIndex)]
+        editsChanged()
     }
+
+    private func showPanel(adjust: Bool, effects: Bool) {
+        adjustChip.isOn = adjust
+        effectsChip.isOn = effects
+        UIView.animate(withDuration: 0.2) {
+            self.adjustPanel.isHidden = !adjust
+            self.effectsPanel.isHidden = !effects
+        }
+    }
+
+    @objc private func toggleAdjust() { showPanel(adjust: !adjustChip.isOn, effects: false) }
+    @objc private func toggleEffects() { showPanel(adjust: false, effects: !effectsChip.isOn) }
+    @objc private func toggleDate() { edits.dateStamp.toggle(); editsChanged() }
 
     @objc private func cycleFrame() {
         let all = FrameStyle.allCases
@@ -347,7 +487,8 @@ final class EditorViewController: UIViewController {
     @objc private func resetAdjust() {
         let keep = edits
         edits = EditSettings()
-        edits.film = keep.film; edits.frame = keep.frame; edits.showInfo = keep.showInfo; edits.watermarkOn = keep.watermarkOn
+        edits.film = keep.film; edits.retro = keep.retro; edits.frame = keep.frame; edits.showInfo = keep.showInfo
+        edits.watermarkOn = keep.watermarkOn; edits.dateStamp = keep.dateStamp; edits.print = keep.print
         editsChanged()
     }
 
