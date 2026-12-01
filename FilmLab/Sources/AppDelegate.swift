@@ -12,6 +12,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         w.rootViewController = EditorViewController()
         w.makeKeyAndVisible()
         window = w
+        BLEDiag.shared.resumeIfEnabled()   // also runs when iOS relaunches us for a Bluetooth event
         return true
     }
 

@@ -54,6 +54,13 @@ A native iOS app (UIKit, Swift 5, **iOS 12.0+**). It receives photos from a Sony
 - It needs the `com.apple.developer.networking.HotspotConfiguration` entitlement. CI ad-hoc signs the app with `FilmLab/FilmLab.entitlements` so Sideloadly can carry the entitlement over.
 - Not verified: whether a free Apple ID (Personal Team) grants this entitlement. If it does not, the error is shown in Settings and the log, and the user joins manually.
 
+## Bluetooth diagnostic (2026-12-01, not yet run on hardware)
+- Goal: transfer while the iPhone is locked, no Wi-Fi Direct menu each time. Feasibility not proven. Research, test plan and decision points: `docs/ble-arastirma.md`.
+- `BLEDiag.swift` / `BLEDiagViewController.swift` (Settings → "Bluetooth teşhisi"): discover, read, subscribe, persistent log. Only write is the `CC08=01` experiment behind a confirmation dialog (seen on an α7C II, not verified on the a6700). Never log SSID/password.
+- `bluetooth-central` background mode + state restoration. No silent-audio or black-screen workaround (user's plan rejects it).
+- `CameraLink` sessions now run on one serial queue; the old stop/start race (stale worker closing the new session) was reproduced against a fake camera and is fixed.
+- UIStackView: set `isHidden` only when the value changes inside animations (editor panels got stuck otherwise).
+
 ## Open items / known issues
 - Test on the iPad Air 1: launch, memory use with "Full" export size, and a real a6700 shutter press.
 - "Save to Photos" re-encodes the JPEG through `UIImage`, so EXIF is lost (`SendViewController`).

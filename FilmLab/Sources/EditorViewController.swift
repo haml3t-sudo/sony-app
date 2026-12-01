@@ -44,6 +44,7 @@ final class EditorViewController: UIViewController {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(updateStatus), name: .cameraStatusChanged, object: nil)
         nc.addObserver(self, selector: #selector(newCameraPhoto(_:)), name: .newCameraPhoto, object: nil)
+        nc.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         PeerShare.shared.onReceived = { [weak self] url, from in
             self?.toast("\(from) → fotoğraf geldi")
             if AppSettings.shared.autoOpen { self?.load(PhotoItem(url: url, box: .received, date: Date())) }
@@ -190,18 +191,27 @@ final class EditorViewController: UIViewController {
     private func installPanel(_ panel: UIView, _ stack: UIStackView) {
         panel.backgroundColor = Theme.panel
         panel.layer.cornerRadius = 14
+        panel.clipsToBounds = true      // while sliding, contents must not draw over the buttons below
         let scroll = UIScrollView()
         panel.addSubview(scroll)
-        scroll.pin(to: panel, insets: UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14))
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        // below "required": the stack view collapses a hidden panel to zero height
+        let height = panel.heightAnchor.constraint(equalToConstant: 230)
+        let bottom = scroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -10)
+        height.priority = UILayoutPriority(999)
+        bottom.priority = UILayoutPriority(998)
         NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 14),
+            scroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: panel.topAnchor, constant: 10),
             stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scroll.widthAnchor),
-            panel.heightAnchor.constraint(equalToConstant: 230),
+            height, bottom,
         ])
     }
 
@@ -230,9 +240,6 @@ final class EditorViewController: UIViewController {
     }
 
     private func buildAdjustPanel() {
-        adjustPanel.backgroundColor = Theme.panel
-        adjustPanel.layer.cornerRadius = 14
-        let scroll = UIScrollView()
         let stack = UIStackView()
         stack.axis = .vertical; stack.spacing = 10
         func add(_ key: String, _ name: String, _ mn: Float, _ mx: Float, fmt: ((Float) -> String)? = nil,
@@ -257,18 +264,7 @@ final class EditorViewController: UIViewController {
         reset.addTarget(self, action: #selector(resetAdjust), for: .touchUpInside)
         stack.addArrangedSubview(reset)
 
-        adjustPanel.addSubview(scroll)
-        scroll.pin(to: adjustPanel, insets: UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14))
-        scroll.addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor),
-            adjustPanel.heightAnchor.constraint(equalToConstant: 230),
-        ])
+        installPanel(adjustPanel, stack)
     }
 
     // MARK: state → UI
@@ -362,6 +358,8 @@ final class EditorViewController: UIViewController {
         """
     }
 
+    @objc private func becameActive() { scheduleRender() }
+
     @objc private func updateStatus() {
         let cam = CameraLink.shared
         switch cam.state {
@@ -411,6 +409,8 @@ final class EditorViewController: UIViewController {
     }
 
     private func scheduleRender() {
+        // no GPU work in the background (the app can run there for Bluetooth events)
+        guard UIApplication.shared.applicationState != .background else { return }
         guard let src = source else { return }
         if rendering { pending = true; return }
         rendering = true
@@ -462,8 +462,12 @@ final class EditorViewController: UIViewController {
         adjustChip.isOn = adjust
         effectsChip.isOn = effects
         UIView.animate(withDuration: 0.2) {
-            self.adjustPanel.isHidden = !adjust
-            self.effectsPanel.isHidden = !effects
+            // UIStackView counts repeated `isHidden = true` inside animations and then ignores the
+            // matching `false`, leaving a panel stuck. Assign only when the value really changes.
+            for (panel, show) in [(self.adjustPanel, adjust), (self.effectsPanel, effects)] where panel.isHidden == show {
+                panel.isHidden = !show
+            }
+            self.view.layoutIfNeeded()
         }
     }
 

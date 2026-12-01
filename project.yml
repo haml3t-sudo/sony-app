@@ -52,6 +52,10 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        UIBackgroundModes: [bluetooth-central]
+        UIRequiresPersistentWiFi: true
+        NSBluetoothAlwaysUsageDescription: "Sony kameranın Bluetooth özelliklerini incelemek ve kamera olaylarını ekran kilitliyken de alabilmek için."
+        NSBluetoothPeripheralUsageDescription: "Sony kameranın Bluetooth özelliklerini incelemek için."
         NSLocalNetworkUsageDescription: "Sony kameraya Wi-Fi Direct (PC Uzaktan) ile bağlanıp çekilen fotoğrafları almak ve yakındaki cihazlara göndermek için."
         NSBonjourServices: ["_filmlab-share._tcp", "_filmlab-share._udp"]
         NSPhotoLibraryAddUsageDescription: "Düzenlenen fotoğrafları Fotoğraflar'a kaydetmek için."

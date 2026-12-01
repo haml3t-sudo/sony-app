@@ -65,10 +65,16 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         joinResult.textColor = Theme.dim
         joinResult.font = UIFont.systemFont(ofSize: 12)
         joinResult.text = WifiJoiner.lastResult.isEmpty
-            ? "Bir kez girin: uygulama her açılışta kameranın ağına kendisi katılır (Ayarlar → Wi-Fi'ye gitmeden)."
+            ? "Bir kez girin: uygulama açılınca ve kamera bulunamayınca kameranın ağına katılmayı dener."
             : WifiJoiner.lastResult
         stack.addArrangedSubview(joinResult)
         field(hostField, "Kamera IP (boş = otomatik)", s.cameraHost, keyboard: .numbersAndPunctuation)
+
+        let bleButton = UIButton(type: .system)
+        bleButton.setTitle("Bluetooth teşhisi (deneysel)", for: .normal)
+        bleButton.tintColor = Theme.cyan
+        bleButton.addTarget(self, action: #selector(openBLE), for: .touchUpInside)
+        stack.addArrangedSubview(bleButton)
 
         section("A6700 kurulum (bir kez)")
         note("""
@@ -143,6 +149,10 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         let r = UIStackView(arrangedSubviews: [l, sw])
         r.alignment = .center
         stack.addArrangedSubview(r)
+    }
+
+    @objc private func openBLE() {
+        navigationController?.pushViewController(BLEDiagViewController(), animated: true)
     }
 
     @objc private func joinNow() {

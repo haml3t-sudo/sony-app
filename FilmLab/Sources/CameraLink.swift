@@ -40,6 +40,9 @@ final class CameraLink {
     private var evt: BlockingSocket?
     private var tid: UInt32 = 0
     private let eventSem = DispatchSemaphore(value: 0)
+    /// One session at a time: a restarted worker waits until the previous one has fully exited,
+    /// so a stale worker can never close or reuse the new session's sockets.
+    private let workQueue = DispatchQueue(label: "ptpip.worker", qos: .userInitiated)
     private var eventChannelDead = false
     private var propsSupported = true
 
@@ -77,17 +80,16 @@ final class CameraLink {
         generation += 1
         let gen = generation
         lock.unlock()
-        let t = Thread { [weak self] in self?.run(gen) }
-        t.name = "ptpip.worker"
-        t.start()
+        workQueue.async { [weak self] in self?.run(gen) }
     }
 
     func stop() {
         lock.lock()
         running = false
         generation += 1
+        let sockets = [cmd, evt]
         lock.unlock()
-        teardown()
+        sockets.forEach { $0?.close() }     // unblocks the worker; it clears its own references
         eventSem.signal()
         setState(.stopped)
     }
@@ -114,9 +116,22 @@ final class CameraLink {
         }
     }
 
+    /// Worker queue only.
     private func teardown() {
-        cmd?.close(); evt?.close()
+        lock.lock()
+        let sockets = [cmd, evt]
         cmd = nil; evt = nil
+        lock.unlock()
+        sockets.forEach { $0?.close() }
+    }
+
+    /// Publishes a socket so `stop()` can close it. Fails if this worker was stopped meanwhile.
+    private func adopt(_ s: BlockingSocket, asEvent: Bool, _ gen: Int) throws {
+        lock.lock()
+        let ok = running && gen == generation
+        if ok { if asEvent { evt = s } else { cmd = s } }
+        lock.unlock()
+        if !ok { s.close(); throw PTPError.closed }
     }
 
     // MARK: session
@@ -131,7 +146,7 @@ final class CameraLink {
             do { try s.open(timeout: 3); sock = s; host = h; break } catch { s.close() }
         }
         guard let c = sock else { throw PTPError.notFound }
-        cmd = c
+        try adopt(c, asEvent: false, gen)
         log("TCP bağlandı: \(host)")
 
         // Init command channel
@@ -149,7 +164,7 @@ final class CameraLink {
         // Init event channel
         let e = BlockingSocket(host: host, port: CameraLink.port, requireWiFi: requireWiFi)
         try e.open(timeout: 4)
-        evt = e
+        try adopt(e, asEvent: true, gen)
         var we = ByteWriter(); we.u32(connNumber)
         try e.send(PTPIPPacket.make(PTPIPPacket.initEventRequest, we.data))
         let (t2, b2) = try e.readPacket(timeout: 8)
@@ -173,6 +188,7 @@ final class CameraLink {
             try sonyHandshake()
         }
         propsSupported = info.operations.isEmpty || info.operations.contains(PTPCode.sonyGetAllDevicePropData)
+        guard alive(gen) else { return }
         setState(.connected(model: info.model.isEmpty ? "Kamera" : info.model, host: host))
 
         // Collect anything shot while we were disconnected, then wait for new shots.
@@ -345,6 +361,11 @@ final class CameraLink {
 
     // MARK: event channel
 
+    private func isCurrentEventSocket(_ s: BlockingSocket) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return evt === s
+    }
+
     private func startEventReader(_ e: BlockingSocket, _ gen: Int) {
         let t = Thread { [weak self] in
             while true {
@@ -366,7 +387,9 @@ final class CameraLink {
                         try e.send(PTPIPPacket.make(PTPIPPacket.probeResponse))
                     }
                 } catch {
-                    if self.alive(gen) { self.log("Olay kanalı kapandı: \(error)") }
+                    // a reader left over from an earlier session must not flag the current one
+                    guard self.alive(gen), self.isCurrentEventSocket(e) else { return }
+                    self.log("Olay kanalı kapandı: \(error)")
                     self.eventChannelDead = true
                     self.eventSem.signal()
                     return
