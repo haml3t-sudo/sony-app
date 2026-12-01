@@ -31,13 +31,14 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
         cardButton.setTitle("Kamera kartını aç", for: .normal)
         cardButton.setTitleColor(Theme.bg, for: .normal)
         cardButton.backgroundColor = Theme.accent
-        cardButton.layer.cornerRadius = 8
-        cardButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        cardButton.layer.cornerRadius = 6
+        cardButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         cardButton.titleLabel?.adjustsFontForContentSizeCategory = true
         cardButton.titleLabel?.numberOfLines = 0
         cardButton.titleLabel?.textAlignment = .center
-        cardButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        cardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        cardButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        cardButton.setContentHuggingPriority(.required, for: .horizontal)
+        cardButton.setContentHuggingPriority(UILayoutPriority(999), for: .vertical)
         cardButton.addTarget(self, action: #selector(openCameraCard), for: .touchUpInside)
 
         let layout = UICollectionViewFlowLayout()
@@ -53,19 +54,27 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
         photoArea.addSubview(collection)
         collection.pin(to: photoArea)
         photoArea.addSubview(empty)
-        empty.pin(to: photoArea, insets: UIEdgeInsets(top: 0, left: 24, bottom: 0, right: 24))
-
-        let content = UIStackView(arrangedSubviews: [cardButton, seg, photoArea])
-        content.axis = .vertical
-        content.spacing = 8
-        content.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(content)
+        for subview in [cardButton, seg, photoArea] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(subview)
+        }
+        empty.translatesAutoresizingMaskIntoConstraints = false
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-            content.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            content.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            content.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            cardButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            cardButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            cardButton.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12),
+            cardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            seg.topAnchor.constraint(equalTo: cardButton.bottomAnchor, constant: 8),
+            seg.leadingAnchor.constraint(equalTo: cardButton.leadingAnchor),
+            seg.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            photoArea.topAnchor.constraint(equalTo: seg.bottomAnchor, constant: 8),
+            photoArea.leadingAnchor.constraint(equalTo: seg.leadingAnchor),
+            photoArea.trailingAnchor.constraint(equalTo: seg.trailingAnchor),
+            photoArea.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            empty.leadingAnchor.constraint(equalTo: photoArea.leadingAnchor, constant: 24),
+            empty.trailingAnchor.constraint(equalTo: photoArea.trailingAnchor, constant: -24),
+            empty.centerYAnchor.constraint(equalTo: photoArea.centerYAnchor),
         ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .photosChanged, object: nil)
