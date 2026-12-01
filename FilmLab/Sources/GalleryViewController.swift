@@ -49,7 +49,9 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func importPhotos() {
         let anchor = navigationController?.navigationBar ?? view!
-        PhotoImporter.present(from: self, sourceView: anchor) { [weak self] n in
+        PhotoImporter.present(from: self, sourceView: anchor, browseCamera: { [weak self] in
+            self?.navigationController?.pushViewController(CameraCardViewController(), animated: true)
+        }) { [weak self] n in
             guard let self = self else { return }
             self.toast(n > 0 ? "\(n) fotoğraf eklendi" : "Yeni fotoğraf eklenmedi")
             if n > 0 { self.seg.selectedSegmentIndex = 1; self.reload() }

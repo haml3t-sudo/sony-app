@@ -3,6 +3,7 @@ import Foundation
 extension Notification.Name {
     static let photosChanged = Notification.Name("photosChanged")
     static let newCameraPhoto = Notification.Name("newCameraPhoto")
+    static let cameraCardClosed = Notification.Name("cameraCardClosed")
     static let cameraStatusChanged = Notification.Name("cameraStatusChanged")
 }
 

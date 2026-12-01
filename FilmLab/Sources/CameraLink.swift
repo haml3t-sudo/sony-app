@@ -11,6 +11,7 @@ final class CameraLink {
 
     enum State: Equatable {
         case stopped
+        case browsingCard
         case searching
         case connecting(String)
         case connected(model: String, host: String)
@@ -83,12 +84,41 @@ final class CameraLink {
         workQueue.async { [weak self] in self?.run(gen) }
     }
 
+    /// Uses the same PTP worker as foreground intake. The caller owns the iOS time budget.
+    func startLockedDiagnostic(host: String, report: @escaping (String) -> Void, completion: @escaping () -> Void) -> Bool {
+        lock.lock()
+        guard !running else { lock.unlock(); return false }
+        running = true
+        generation += 1
+        let gen = generation
+        lock.unlock()
+        workQueue.async {
+            defer {
+                self.teardown()
+                self.lock.lock()
+                if self.generation == gen { self.running = false }
+                self.lock.unlock()
+                DispatchQueue.main.async(execute: completion)
+            }
+            guard self.alive(gen) else { return }
+            do { _ = try self.session(gen, diagnosticHost: host, diagnostic: report) }
+            catch {
+                if self.alive(gen) { report("PTP denemesi başarısız: \(error)") }
+            }
+        }
+        return true
+    }
+
     func stop() {
         lock.lock()
         running = false
         generation += 1
         let sockets = [cmd, evt]
+        cardSession = nil
+        let pending = cardJobs
+        cardJobs.removeAll()
         lock.unlock()
+        pending.forEach { $0.cancel() }
         sockets.forEach { $0?.close() }     // unblocks the worker; it clears its own references
         eventSem.signal()
         setState(.stopped)
@@ -102,7 +132,7 @@ final class CameraLink {
     private func run(_ gen: Int) {
         while alive(gen) {
             do {
-                try session(gen)
+                _ = try session(gen)
             } catch {
                 if alive(gen) {
                     log("Hata: \(error)")
@@ -118,6 +148,175 @@ final class CameraLink {
             // retry until stopped (camera off, Wi-Fi lost, screen unlocked …)
             for _ in 0..<20 where alive(gen) { Thread.sleep(forTimeInterval: 0.1) }
         }
+    }
+
+    struct CardPhoto {
+        let handle: UInt32
+        let info: PTPObjectInfo
+    }
+
+    private struct CardJob {
+        let run: () throws -> Void
+        let cancel: () -> Void
+    }
+
+    private var cardSession: UUID?
+    private var cardJobs: [CardJob] = []
+
+    // Main queue. The existing worker drains its socket before the contents session opens.
+    func openCard(completion: @escaping (Result<[UInt32], Error>) -> Void) -> UUID? {
+        guard case .connected(_, let host) = state else { return nil }
+        stop()
+        let id = UUID()
+        lock.lock()
+        running = true
+        generation += 1
+        let gen = generation
+        cardSession = id
+        lock.unlock()
+        setState(.browsingCard)
+        workQueue.async {
+            defer {
+                self.teardown()
+                self.clearCardSession(id)
+            }
+            var listed = false
+            do {
+                guard self.alive(gen) else { throw PTPError.closed }
+                let handles = try self.session(gen, diagnosticHost: host, card: true)
+                listed = true
+                DispatchQueue.main.async { completion(.success(handles)) }
+                var keepAlive = Date()
+                while self.alive(gen) {
+                    _ = self.eventSem.wait(timeout: .now() + 0.5)
+                    if !self.alive(gen) { break }
+                    if self.eventSocketFailed() { throw PTPError.closed }
+                    if let job = self.takeCardJob(id) {
+                        try job.run()
+                        keepAlive = Date()
+                    } else if Date().timeIntervalSince(keepAlive) >= 8 {
+                        _ = try self.transact(PTPCode.getDeviceInfo, [])
+                        keepAlive = Date()
+                    }
+                }
+            } catch {
+                if !listed { DispatchQueue.main.async { completion(.failure(error)) } }
+                if self.alive(gen) { self.log("Kamera kartı: \(error)") }
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .cameraCardClosed, object: id)
+            }
+        }
+        return id
+    }
+
+    func closeCard(_ id: UUID) {
+        lock.lock()
+        let matches = cardSession == id
+        lock.unlock()
+        if matches { stop() }
+    }
+
+    private func clearCardSession(_ id: UUID) {
+        lock.lock()
+        guard cardSession == id else { lock.unlock(); return }
+        cardSession = nil
+        running = false
+        let endingGeneration = generation
+        let pending = cardJobs
+        cardJobs.removeAll()
+        lock.unlock()
+        pending.forEach { $0.cancel() }
+        setState(.stopped, generation: endingGeneration)
+    }
+
+    private func takeCardJob(_ id: UUID) -> CardJob? {
+        lock.lock(); defer { lock.unlock() }
+        return cardSession == id && !cardJobs.isEmpty ? cardJobs.removeFirst() : nil
+    }
+
+    private func enqueueCard<Value>(_ id: UUID, operation: @escaping () throws -> Value,
+                                    completion: @escaping (Result<Value, Error>) -> Void) {
+        let finish: (Result<Value, Error>) -> Void = { result in
+            DispatchQueue.main.async { completion(result) }
+        }
+        let job = CardJob(run: {
+            do { finish(.success(try operation())) }
+            catch {
+                finish(.failure(error))
+                // A camera response leaves the command channel synchronized.
+                if case PTPError.response = error { return }
+                if case PTPError.protocolError = error { return }
+                throw error
+            }
+        }, cancel: { finish(.failure(PTPError.closed)) })
+        lock.lock()
+        guard cardSession == id else { lock.unlock(); job.cancel(); return }
+        cardJobs.append(job)
+        lock.unlock()
+        eventSem.signal()
+    }
+
+    func cardPhoto(_ id: UUID, handle: UInt32, completion: @escaping (Result<CardPhoto?, Error>) -> Void) {
+        enqueueCard(id, operation: {
+            let reply = try self.transact(PTPCode.getObjectInfo, [handle])
+            if reply.code == 0x2009 { return nil } // object no longer exists
+            guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "Fotoğraf bilgisi") }
+            let info = try PTPObjectInfo.parse(reply.data)
+            guard info.size > 0, info.format == PTPCode.formatJPEG else { return nil }
+            return CardPhoto(handle: handle, info: info)
+        }, completion: completion)
+    }
+
+    func cardThumbnail(_ id: UUID, handle: UInt32, completion: @escaping (Result<Data?, Error>) -> Void) {
+        enqueueCard(id, operation: {
+            var data = Data()
+            let limit = 512 * 1024
+            let reply = try self.transact(PTPCode.getThumb, [handle]) { chunk in
+                if data.count <= limit && chunk.count <= limit - data.count {
+                    data.append(chunk)
+                } else if data.count <= limit {
+                    data = Data(count: limit + 1)
+                }
+            }
+            return reply.code == PTPCode.ok && !data.isEmpty && data.count <= limit ? data : nil
+        }, completion: completion)
+    }
+
+    func downloadCardPhoto(_ id: UUID, photo: CardPhoto, completion: @escaping (Result<Bool, Error>) -> Void) {
+        enqueueCard(id, operation: {
+            // Handles can change after card removal. Recheck the original before writing it.
+            let reply = try self.transact(PTPCode.getObjectInfo, [photo.handle])
+            guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "Fotoğraf bilgisi") }
+            let info = try PTPObjectInfo.parse(reply.data)
+            guard info.format == PTPCode.formatJPEG, info.filename == photo.info.filename,
+                  info.size == photo.info.size else { throw PTPError.protocolError("kart içeriği değişti, listeyi yenileyin") }
+            let result = try self.download(info, handle: photo.handle, skipIfKnown: false, diagnostic: nil)
+            if result == .discarded { throw PTPError.protocolError("fotoğraf eksiksiz kaydedilemedi") }
+            return result == .saved
+        }, completion: completion)
+    }
+
+    private func cardHandles(_ gen: Int) throws -> [UInt32] {
+        for enabled: UInt32 in [0, 1] {
+            let reply = try transact(PTPCode.sonyContentsTransferMode, [2, enabled, 0])
+            guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "Sony kart aktarım modu") }
+        }
+        var storage = try transact(PTPCode.getStorageIDs, [])
+        for _ in 0..<8 where storage.code == PTPCode.storeNotAvailable && alive(gen) {
+            Thread.sleep(forTimeInterval: 0.5)
+            storage = try transact(PTPCode.getStorageIDs, [])
+        }
+        guard storage.code == PTPCode.ok else { throw PTPError.response(storage.code, "SD kart erişimi") }
+        var handles = Set<UInt32>()
+        for storageID in try parsePTPIdentifiers(storage.data) where alive(gen) {
+            // Format 0 requests all objects. Some cameras reject format-filtered requests.
+            let reply = try transact(PTPCode.getObjectHandles, [storageID, 0, 0])
+            guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "SD kart listesi") }
+            handles.formUnion(try parsePTPIdentifiers(reply.data))
+        }
+        guard alive(gen) else { throw PTPError.closed }
+        return handles.sorted(by: >)
     }
 
     /// Worker queue only.
@@ -140,18 +339,21 @@ final class CameraLink {
 
     // MARK: session
 
-    private func session(_ gen: Int) throws {
-        setState(.searching)
+    private func session(_ gen: Int, diagnosticHost: String? = nil, card: Bool = false,
+                         diagnostic: ((String) -> Void)? = nil) throws -> [UInt32] {
+        if diagnostic == nil && !card { setState(.searching) }
         var sock: BlockingSocket?
         var host = ""
-        for h in hostProvider() where alive(gen) {
-            setState(.connecting(h))
+        let hosts = diagnosticHost.map { [$0] } ?? hostProvider()
+        for h in hosts where alive(gen) {
+            if diagnostic == nil && !card { setState(.connecting(h)) }
             let s = BlockingSocket(host: h, port: CameraLink.port, requireWiFi: requireWiFi)
             do { try s.open(timeout: 3); sock = s; host = h; break } catch { s.close() }
         }
         guard let c = sock else { throw PTPError.notFound }
         try adopt(c, asEvent: false, gen)
         log("TCP bağlandı: \(host)")
+        diagnostic?("TCP bağlandı: \(host)")
 
         // Init command channel
         var w = ByteWriter()
@@ -181,9 +383,9 @@ final class CameraLink {
 
         // PTP session
         tid = 0
-        let open = try transact(PTPCode.openSession, [1])
+        let open = try transact(card ? PTPCode.sonyOpenContentsSession : PTPCode.openSession, card ? [1, 1] : [1])
         guard open.code == PTPCode.ok || open.code == PTPCode.sessionAlreadyOpen else {
-            throw PTPError.response(open.code, "OpenSession")
+            throw PTPError.response(open.code, card ? "Sony kart oturumu" : "OpenSession")
         }
         let di = try transact(PTPCode.getDeviceInfo, [])
         guard di.code == PTPCode.ok else { throw PTPError.response(di.code, "GetDeviceInfo") }
@@ -193,12 +395,17 @@ final class CameraLink {
         if info.operations.contains(PTPCode.sonySDIOConnect) || info.vendorExtension == 0x11 {
             try sonyHandshake()
         }
+        if card { return try cardHandles(gen) }
         propsSupported = info.operations.isEmpty || info.operations.contains(PTPCode.sonyGetAllDevicePropData)
-        guard alive(gen) else { return }
-        setState(.connected(model: info.model.isEmpty ? "Kamera" : info.model, host: host))
+        guard alive(gen) else { return [] }
+        if diagnostic == nil {
+            setState(.connected(model: info.model.isEmpty ? "Kamera" : info.model, host: host))
+        } else {
+            diagnostic?("PTP oturumu hazır: \(info.model)")
+        }
 
-        // Collect anything shot while we were disconnected, then wait for new shots.
-        try drain(gen)
+        // Try any queued object first, then wait for a new shot.
+        if try drain(gen, diagnostic: diagnostic) { return [] }
         var lastActivity = Date()
         var lastProbe = Date()
         while alive(gen) {
@@ -215,7 +422,8 @@ final class CameraLink {
                 pending = true; lastProbe = Date()
             }
             if pending {
-                try drain(gen); lastActivity = Date()
+                if try drain(gen, diagnostic: diagnostic) { return [] }
+                lastActivity = Date()
             } else if Date().timeIntervalSince(lastActivity) > 8 {
                 // keep-alive: detects a camera that was switched off
                 let k = try transact(PTPCode.getDeviceInfo, [], timeout: 6)
@@ -223,6 +431,7 @@ final class CameraLink {
                 lastActivity = Date()
             }
         }
+        return []
     }
 
     private func sonyHandshake() throws {
@@ -249,39 +458,60 @@ final class CameraLink {
         return v > 0x8000 ? Int(v - 0x8000) : 0
     }
 
-    /// Downloads every queued shot (0xFFFFC001 returns the next one each time).
-    private func drain(_ gen: Int) throws {
+    /// Returns true when a diagnostic saved a file and the session should finish.
+    private func drain(_ gen: Int, diagnostic: ((String) -> Void)? = nil) throws -> Bool {
         for _ in 0..<60 where alive(gen) {
             let oi = try transact(PTPCode.getObjectInfo, [PTPCode.sonyShotHandle], timeout: 10)
-            guard oi.code == PTPCode.ok, let obj = try? PTPObjectInfo.parse(oi.data), obj.size > 0 else { return }
-            let fresh = try download(obj, skipIfKnown: !propsSupported)
+            guard oi.code == PTPCode.ok, let obj = try? PTPObjectInfo.parse(oi.data), obj.size > 0 else {
+                diagnostic?(String(format: "Kamera bekleyen dosya sunmadı (0x%04X)", oi.code))
+                return false
+            }
+            diagnostic?("Kamera dosya sundu: \(obj.size) bayt")
+            if diagnostic != nil, !["jpg", "jpeg"].contains((obj.filename as NSString).pathExtension.lowercased()) && !obj.filename.isEmpty {
+                diagnostic?("Dosya JPEG olmadığı için alınmadı")
+                return false
+            }
+            let result = try download(obj, skipIfKnown: !propsSupported, diagnostic: diagnostic)
+            if diagnostic != nil { return result == .saved }
             if propsSupported {
-                if try objectsInMemory() == 0 { return }
-            } else if !fresh {
-                return   // stale info for an already-saved shot → nothing new queued
+                if try objectsInMemory() == 0 { return false }
+            } else if result == .duplicate {
+                return false   // stale info for an already-saved shot
             }
         }
+        return false
     }
 
-    /// Returns false if the file was a duplicate of one already saved.
-    private func download(_ obj: PTPObjectInfo, skipIfKnown: Bool) throws -> Bool {
+    private enum DownloadResult { case saved, duplicate, discarded }
+
+    private func download(_ obj: PTPObjectInfo, handle: UInt32 = PTPCode.sonyShotHandle, skipIfKnown: Bool,
+                          diagnostic: ((String) -> Void)?) throws -> DownloadResult {
         let fm = FileManager.default
         try? fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
-        let name = PhotoStore.safeName(obj.filename.isEmpty ? "DSC_\(Int(Date().timeIntervalSince1970)).JPG" : obj.filename)
+        let defaultName = handle == PTPCode.sonyShotHandle ? "DSC_\(Int(Date().timeIntervalSince1970)).JPG" : "KART_\(handle).JPG"
+        let filename = PhotoStore.safeName(obj.filename.isEmpty ? defaultName : obj.filename)
+        let name = handle != PTPCode.sonyShotHandle && !["jpg", "jpeg"].contains((filename as NSString).pathExtension.lowercased())
+            ? defaultName : filename
         // In polling mode the camera may report the last shot again: skip without re-downloading.
         if skipIfKnown, let a = try? fm.attributesOfItem(atPath: outputDir.appendingPathComponent(name).path),
            (a[.size] as? NSNumber)?.uint32Value == obj.size {
-            return false
+            diagnostic?("Dosya zaten FilmLab’de kayıtlı")
+            return .duplicate
         }
         let part = outputDir.appendingPathComponent(".\(name).part")
         try? fm.removeItem(at: part)
-        fm.createFile(atPath: part.path, contents: nil)
+        let attributes: [FileAttributeKey: Any]? = diagnostic == nil ? nil
+            : [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        guard fm.createFile(atPath: part.path, contents: nil, attributes: attributes) else {
+            throw PTPError.protocolError("geçici fotoğraf dosyası oluşturulamadı")
+        }
+        defer { try? fm.removeItem(at: part) }
         guard let fh = try? FileHandle(forWritingTo: part) else { throw PTPError.protocolError("dosya açılamadı") }
         var written: UInt64 = 0
         let started = Date()
         let r: (code: UInt16, params: [UInt32], data: Data)
         do {
-            r = try transact(PTPCode.getObject, [PTPCode.sonyShotHandle], timeout: 20) { chunk in
+            r = try transact(PTPCode.getObject, [handle], timeout: 20) { chunk in
                 fh.write(chunk); written += UInt64(chunk.count)
             }
         } catch {
@@ -293,35 +523,55 @@ final class CameraLink {
               obj.size == 0xFFFF_FFFF || written == UInt64(obj.size) else {
             try? fm.removeItem(at: part)
             log(String(format: "Eksik aktarım atıldı: %@ (%llu/%u bayt, kod 0x%04X)", name, written, obj.size, r.code))
-            return true
+            diagnostic?("Dosya kaydedilmedi: eksik aktarım (\(written)/\(obj.size) bayt)")
+            return .discarded
         }
         let secs = Date().timeIntervalSince(started)
         let ext = (name as NSString).pathExtension.lowercased()
         guard PhotoStore.imageExt.contains(ext) else {
             try? fm.removeItem(at: part)
+            diagnostic?("Dosya kaydedilmedi: desteklenmeyen dosya türü")
             log("JPEG olmayan dosya atlandı: \(name) (kamerada 'JPEG Only' seçin)")
-            return true
+            return .discarded
         }
         var final = outputDir.appendingPathComponent(name)
-        if let a = try? fm.attributesOfItem(atPath: final.path), (a[.size] as? NSNumber)?.uint64Value == written {
-            try? fm.removeItem(at: part)
-            log("Zaten var, atlandı: \(name)")
-            return false
-        }
-        if fm.fileExists(atPath: final.path) {
-            let stem = (name as NSString).deletingPathExtension
-            var i = 1
-            repeat { final = outputDir.appendingPathComponent("\(stem)_\(i).\(ext)"); i += 1 } while fm.fileExists(atPath: final.path)
+        let stem = (name as NSString).deletingPathExtension
+        var suffix = 1
+        while fm.fileExists(atPath: final.path) {
+            let existingSize = (try? fm.attributesOfItem(atPath: final.path)[.size] as? NSNumber)??.uint64Value
+            if existingSize == written && (handle == PTPCode.sonyShotHandle || filesMatch(part, final)) {
+                log("Zaten var, atlandı: \(final.lastPathComponent)")
+                diagnostic?("Dosya zaten FilmLab’de kayıtlı")
+                return .duplicate
+            }
+            final = outputDir.appendingPathComponent("\(stem)_\(suffix).\(ext)")
+            suffix += 1
         }
         try fm.moveItem(at: part, to: final)
         log(String(format: "Alındı: %@ %.1f MB, %.1f sn (%dx%d)", final.lastPathComponent,
                    Double(written) / 1_048_576, secs, obj.width, obj.height))
+        diagnostic?("Dosya kaydedildi: \(final.lastPathComponent) (\(written) bayt)")
         DispatchQueue.main.async {
             self.receivedCount += 1
             self.notifyStatus()
-            self.onPhoto?(final)
+            if handle != PTPCode.sonyShotHandle {
+                NotificationCenter.default.post(name: .photosChanged, object: nil)
+            } else if diagnostic == nil { self.onPhoto?(final) }
         }
-        return true
+        return .saved
+    }
+
+    /// Compare collisions without loading two full-resolution files into memory.
+    private func filesMatch(_ first: URL, _ second: URL) -> Bool {
+        guard let a = try? FileHandle(forReadingFrom: first) else { return false }
+        defer { a.closeFile() }
+        guard let b = try? FileHandle(forReadingFrom: second) else { return false }
+        defer { b.closeFile() }
+        while true {
+            let chunk = a.readData(ofLength: 64 * 1024)
+            if chunk != b.readData(ofLength: 64 * 1024) { return false }
+            if chunk.isEmpty { return true }
+        }
     }
 
     // MARK: transactions
@@ -414,8 +664,14 @@ final class CameraLink {
 
     // MARK: status
 
-    private func setState(_ s: State) {
+    private func setState(_ s: State, generation expected: Int? = nil) {
         DispatchQueue.main.async {
+            if let expected = expected {
+                self.lock.lock()
+                let matches = self.generation == expected
+                self.lock.unlock()
+                guard matches else { return }
+            }
             if self.state != s { self.state = s; self.notifyStatus() }
         }
     }

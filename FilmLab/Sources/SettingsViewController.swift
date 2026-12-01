@@ -136,6 +136,9 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         case .failed:
             connectionStatus.text = "Kameraya ulaşılamadı"
             connectionStatus.textColor = Theme.red
+        case .browsingCard:
+            connectionStatus.text = "SD kart açık · canlı aktarım duraklatıldı"
+            connectionStatus.textColor = Theme.cyan
         case .stopped:
             connectionStatus.text = s.cameraEnabled ? "Kamera bekleniyor" : "Kamera bağlantısı kapalı"
             connectionStatus.textColor = Theme.dim

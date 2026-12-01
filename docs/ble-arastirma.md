@@ -45,7 +45,7 @@ Hazırlık: kamerada Bluetooth açık. Creators' App'i iPhone'da kapatın.
 4. **Wi-Fi açma, PC Uzaktan açık.** "Wi-Fi aç (deney)". `CC09` durumu 2 oluyor mu, katılma sonucu ne?
 5. **Wi-Fi açma, PC Uzaktan kapalı.** Aynı deney.
 6. **Başka ağdayken.** iPhone'u ev Wi-Fi'sine bağlayıp 4 veya 5'i tekrarlayın. Ağ değişiyor mu?
-7. **Kilitliyken.** "Kilitli deney", hemen kilitleyin. `applicationIsNotInForeground` geliyor mu?
+7. **Kilitli JPEG deneyi.** Kamera bağlıyken Bluetooth teşhisinde deneyi hazırlayın. Telefonu kilitleyin, 6 saniye bekleyip bir JPEG çekin. 12 saniye sonra ekranı açıp günlüğü paylaşın. Deney son bağlı kamera adresinde en fazla 17 saniye çalışır, ilk kaydedilen JPEG'de biter. Günlük PTP'yi Bluetooth bildiriminin mi zamanlayıcının mı başlattığını gösterir. Bu kısa pencere uzun süre kilitli kalan telefonu deklanşörün uyandırdığını sınamaz.
 8. **Kumanda ayarı.** `Bluetooth Rmt Ctrl` açık ve kapalı hâlde 1–3'ü karşılaştırın.
 9. Her testten sonra "Günlüğü paylaş".
 

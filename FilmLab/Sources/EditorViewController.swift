@@ -373,6 +373,9 @@ final class EditorViewController: UIViewController {
         case .failed(let e):
             statusDot.backgroundColor = Theme.red
             statusLabel.text = e
+        case .browsingCard:
+            statusDot.backgroundColor = Theme.cyan
+            statusLabel.text = "SD kart açık · canlı aktarım duraklatıldı"
         case .stopped:
             statusDot.backgroundColor = Theme.dim
             statusLabel.text = "Kamera bağlantısı kapalı"

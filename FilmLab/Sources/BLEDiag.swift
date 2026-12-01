@@ -104,6 +104,7 @@ final class BLEDiag: NSObject {
     }
 
     func stop() {
+        LockedTransferDiagnostic.shared.cancel()
         isEnabled = false
         manualRequest = nil
         resetHandoff()
@@ -145,23 +146,6 @@ final class BLEDiag: NSObject {
               canStartHandoff, reading == nil else { return }
         manualRequest = nil
         writeWifiOn(interactive: true)
-    }
-
-    /// Writes CC08 = 01 after `delay` seconds. A delay lets the tester lock the phone first.
-    func runWifiExperiment(delay: TimeInterval) {
-        let request = handoffID
-        var task = UIBackgroundTaskIdentifier.invalid
-        let end = {
-            if task != .invalid { UIApplication.shared.endBackgroundTask(task); task = .invalid }
-        }
-        task = UIApplication.shared.beginBackgroundTask(withName: "ble-wifi-test", expirationHandler: end)
-        log("Wi-Fi denemesi \(Int(delay)) sn sonra" + (delay > 0 ? " → şimdi ekranı kilitleyin" : ""))
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard self.isEnabled, self.handoffID == request else { end(); return }
-            self.writeWifiOn(interactive: true)
-            // keep the app awake long enough to see the status change and the join result
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { end() }
-        }
     }
 
     @discardableResult
@@ -495,13 +479,20 @@ extension BLEDiag: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard isEnabled, p === peripheral else { return }
         let id = shortID(c.uuid)
-        if reading === c { reading = nil }
+        let wasReading = reading === c
+        if wasReading { reading = nil }
         if let e = error {
             log("\(id) okunamadı: \(e.localizedDescription)")
             hint(e)
         } else if let d = c.value {
             handle(id, d)
-            if c.isNotifying && UIApplication.shared.applicationState != .active { probeCamera() }
+            if c.isNotifying && !wasReading && UIApplication.shared.applicationState == .background {
+                if LockedTransferDiagnostic.shared.isRunning {
+                    LockedTransferDiagnostic.shared.cameraNotification(id)
+                } else {
+                    probeCamera()
+                }
+            }
         }
         readNext()
         continueManualHandoff()

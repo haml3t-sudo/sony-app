@@ -10,9 +10,11 @@ final class PhotoImporter: NSObject {
     private var completion: ((Int) -> Void)?
     private var keepAlive: PhotoImporter?
 
-    static func present(from vc: UIViewController, sourceView: UIView, completion: @escaping (Int) -> Void) {
-        let a = UIAlertController(title: "İçe aktar", message: "Uygulama kapalıyken çekilen fotoğrafları ekleyin.",
+    static func present(from vc: UIViewController, sourceView: UIView, browseCamera: @escaping () -> Void,
+                        completion: @escaping (Int) -> Void) {
+        let a = UIAlertController(title: "İçe aktar", message: nil,
                                   preferredStyle: .actionSheet)
+        a.addAction(UIAlertAction(title: "Kameradaki fotoğraflar", style: .default) { _ in browseCamera() })
         a.addAction(UIAlertAction(title: "Fotoğraflar'dan", style: .default) { _ in
             PhotoImporter(host: vc, completion: completion).pickFromPhotos()
         })

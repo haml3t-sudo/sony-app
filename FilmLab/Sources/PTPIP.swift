@@ -55,6 +55,12 @@ enum PTPCode {
     static let getDeviceInfo: UInt16 = 0x1001
     static let openSession: UInt16 = 0x1002
     static let closeSession: UInt16 = 0x1003
+    static let getStorageIDs: UInt16 = 0x1004
+    static let getObjectHandles: UInt16 = 0x1007
+    static let getThumb: UInt16 = 0x100A
+    static let sonyOpenContentsSession: UInt16 = 0x9210
+    static let sonyContentsTransferMode: UInt16 = 0x9212
+    static let storeNotAvailable: UInt16 = 0x2013
     static let getObjectInfo: UInt16 = 0x1008
     static let getObject: UInt16 = 0x1009
     // Sony SDIO extensions (same codes libgphoto2 uses for Sony "PC Remote")
@@ -71,6 +77,16 @@ enum PTPCode {
     static let sonyShotHandle: UInt32 = 0xFFFF_C001
     static let sonyObjectInMemory: UInt16 = 0xD215
     static let formatJPEG: UInt16 = 0x3801
+}
+
+/// Counts are supplied by the camera. Never allocate from an unchecked wire value.
+func parsePTPIdentifiers(_ data: Data) throws -> [UInt32] {
+    var reader = ByteReader(data)
+    let count = Int(try reader.u32())
+    guard count == reader.remaining / 4, reader.remaining % 4 == 0, count <= 100_000 else {
+        throw PTPError.protocolError("geçersiz kart öğesi listesi")
+    }
+    return try (0..<count).map { _ in try reader.u32() }
 }
 
 struct ByteWriter {
