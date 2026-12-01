@@ -351,8 +351,9 @@ final class EditorViewController: UIViewController {
         Ağ Seçeneği → Erişim Kimlik Doğr.: Kapalı
         Uzaktan Çekim Ayarı → Kayıt Hedefi: Hedef+Kamera
 
-        iPad: Ayarlar → Wi-Fi → kameranın DIRECT-… ağına bağlanın,
-        sonra bu uygulamayı açın. Deklanşöre basınca fotoğraf gelir.
+        FilmLab Ayarlar → kamera Wi-Fi adını ve şifresini girin.
+        “Kamera Wi-Fi’sine şimdi bağlan” düğmesine basın. iOS sorarsa
+        katılmayı onaylayın. FilmLab açıkken bağlantı yeniden denenir.
 
         Uygulama kapalıyken çekilenler: Galeri → İçe aktar.
         """
@@ -368,7 +369,7 @@ final class EditorViewController: UIViewController {
             statusLabel.text = "\(model) bağlı · \(cam.receivedCount) foto"
         case .searching, .connecting:
             statusDot.backgroundColor = Theme.accent
-            statusLabel.text = "Kamera aranıyor… (DIRECT-… Wi-Fi ağına bağlı olun)"
+            statusLabel.text = "Kamera bağlantısı aranıyor…"
         case .failed(let e):
             statusDot.backgroundColor = Theme.red
             statusLabel.text = e

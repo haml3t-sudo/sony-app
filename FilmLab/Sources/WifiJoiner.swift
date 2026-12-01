@@ -23,7 +23,7 @@ enum WifiJoiner {
              passphrase: settings.cameraPass, interactive: interactive, completion: completion)
     }
 
-    // Called on the main queue. The configuration persists across camera power cycles.
+    // Called on the main queue.
     static func join(ssid: String, passphrase: String, interactive: Bool, viaBluetooth: Bool = false,
                      completion: ((String) -> Void)? = nil) {
         guard !ssid.isEmpty else { completion?("Kamera Wi-Fi adı girilmemiş"); return }
@@ -37,7 +37,9 @@ enum WifiJoiner {
         }
         let configuration = passphrase.isEmpty ? NEHotspotConfiguration(ssid: ssid)
             : NEHotspotConfiguration(ssid: ssid, passphrase: passphrase, isWEP: false)
-        configuration.joinOnce = false
+        // The camera runs its own network. Ask iOS to move off the current network
+        // while FilmLab is in use, even when the phone already has working Wi-Fi.
+        configuration.joinOnce = ssid.uppercased().hasPrefix("DIRECT-")
         joining = true
         lastAttempt = Date()
         NEHotspotConfigurationManager.shared.apply(configuration) { error in
@@ -65,7 +67,7 @@ enum WifiJoiner {
 
     private static func describe(_ error: NSError?) -> String {
         guard let e = error else {
-            return "Ağ ayarı kabul edildi; bağlantı henüz doğrulanmadı (üstteki nokta yeşil olunca bağlıdır)"
+            return "iOS katılma isteğini kabul etti. Kamera bağlantısı doğrulanıyor."
         }
         if e.domain == NEHotspotConfigurationErrorDomain {
             switch e.code {
