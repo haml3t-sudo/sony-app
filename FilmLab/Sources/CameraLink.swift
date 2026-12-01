@@ -31,7 +31,7 @@ final class CameraLink {
     }
 
     /// Called (main queue) when no camera answered, e.g. the phone is not on the camera's Wi-Fi.
-    var onCameraUnreachable: (() -> Void)? = { WifiJoiner.joinIfNeeded() }
+    var onCameraUnreachable: (() -> Void)? = { WifiJoiner.recoverCamera() }
 
     private let lock = NSLock()
     private var running = false
@@ -107,7 +107,11 @@ final class CameraLink {
                 if alive(gen) {
                     log("Hata: \(error)")
                     setState(.failed("\(error)"))
-                    if case PTPError.notFound = error { DispatchQueue.main.async { self.onCameraUnreachable?() } }
+                    if case PTPError.notFound = error {
+                        DispatchQueue.main.async {
+                            if self.alive(gen) { self.onCameraUnreachable?() }
+                        }
+                    }
                 }
             }
             teardown()
@@ -170,7 +174,9 @@ final class CameraLink {
         let (t2, b2) = try e.readPacket(timeout: 8)
         if t2 == PTPIPPacket.initFail { var r = ByteReader(b2); throw PTPError.initFail((try? r.u32()) ?? 0) }
         guard t2 == PTPIPPacket.initEventAck else { throw PTPError.protocolError("InitEventAck yok (\(t2))") }
+        lock.lock()
         eventChannelDead = false
+        lock.unlock()
         startEventReader(e, gen)
 
         // PTP session
@@ -199,7 +205,7 @@ final class CameraLink {
             let woke = eventSem.wait(timeout: .now() + 1.0) == .success
             while eventSem.wait(timeout: .now()) == .success {}   // coalesce bursts
             if !alive(gen) { break }
-            if eventChannelDead { throw PTPError.closed }
+            if eventSocketFailed() { throw PTPError.closed }
 
             var pending = woke
             if propsSupported {
@@ -361,9 +367,17 @@ final class CameraLink {
 
     // MARK: event channel
 
-    private func isCurrentEventSocket(_ s: BlockingSocket) -> Bool {
+    private func eventSocketFailed() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return evt === s
+        return eventChannelDead
+    }
+
+    private func markEventSocketFailed(_ socket: BlockingSocket, generation gen: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard running, generation == gen, evt === socket else { return false }
+        eventChannelDead = true
+        eventSem.signal()
+        return true
     }
 
     private func startEventReader(_ e: BlockingSocket, _ gen: Int) {
@@ -388,10 +402,8 @@ final class CameraLink {
                     }
                 } catch {
                     // a reader left over from an earlier session must not flag the current one
-                    guard self.alive(gen), self.isCurrentEventSocket(e) else { return }
+                    guard self.markEventSocketFailed(e, generation: gen) else { return }
                     self.log("Olay kanalı kapandı: \(error)")
-                    self.eventChannelDead = true
-                    self.eventSem.signal()
                     return
                 }
             }

@@ -5,8 +5,8 @@ import UIKit
 /// which services it exposes, whether the shutter produces a notification, whether that notification
 /// wakes the app while the phone is locked, and whether the camera's Wi-Fi can be switched on over BLE.
 ///
-/// It only reads and subscribes. The single exception is the manually confirmed Wi-Fi experiment
-/// (CC08 = 01), taken from a third-party test on an α7C II and **not verified on the a6700**.
+/// Wi-Fi handoff writes CC08 = 01 on request or when the experimental setting is enabled.
+/// The command was reported on an α7C II and has not been verified on the a6700.
 /// Credentials (CC06/CC07) are kept in memory only and never logged.
 final class BLEDiag: NSObject {
     static let shared = BLEDiag()
@@ -28,6 +28,7 @@ final class BLEDiag: NSObject {
     private var chars: [String: CBCharacteristic] = [:]
     private var pendingServices = 0
     private var readQueue: [CBCharacteristic] = []
+    private var reading: CBCharacteristic?
     private var drops: [Date] = []
 
     private var ssid: String?
@@ -35,6 +36,47 @@ final class BLEDiag: NSObject {
     private var experimentActive = false
     private var joinRequested = false
     private var lastProbe = Date.distantPast
+    private var lastAutoHandoff = Date.distantPast
+    private var handoffID = UUID()
+    private var interactiveHandoff = false
+    private var manualRequest: UUID?
+
+    var autoHandoffEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "bleAutoHandoff") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "bleAutoHandoff")
+            if newValue && !isEnabled { start() }
+            if !newValue && !interactiveHandoff { resetHandoff() }
+        }
+    }
+
+    /// Called after the PTP worker has failed to reach the camera.
+    func recoverWiFiIfEnabled() -> Bool {
+        guard autoHandoffEnabled, isEnabled, UIApplication.shared.applicationState == .active else { return false }
+        if experimentActive || manualRequest != nil { return true }
+        guard Date().timeIntervalSince(lastAutoHandoff) >= 45,
+              let p = peripheral,
+              p.identifier.uuidString == UserDefaults.standard.string(forKey: BLEDiag.peripheralKey),
+              canStartHandoff else { return false }
+        lastAutoHandoff = Date()
+        return writeWifiOn(interactive: false)
+    }
+
+    private var canStartHandoff: Bool {
+        return peripheral?.state == .connected && chars["CC08"]?.properties.contains(.write) == true
+            && chars["CC09"]?.isNotifying == true
+            && BLEDiag.statusChars.allSatisfy { chars[$0] == nil || chars[$0]?.isNotifying == true }
+            && ["CC06", "CC07"].allSatisfy { chars[$0]?.properties.contains(.read) == true }
+    }
+
+    private func resetHandoff() {
+        handoffID = UUID()
+        experimentActive = false
+        joinRequested = false
+        interactiveHandoff = false
+        ssid = nil
+        passphrase = nil
+    }
 
     private(set) var isEnabled: Bool {
         get { return UserDefaults.standard.bool(forKey: BLEDiag.enabledKey) }
@@ -48,6 +90,12 @@ final class BLEDiag: NSObject {
         if isEnabled { makeCentral() }
     }
 
+    func becameActive() {
+        guard isEnabled else { return }
+        if peripheral == nil { findCamera() }
+        continueManualHandoff()
+    }
+
     func start() {
         isEnabled = true
         drops = []
@@ -57,25 +105,51 @@ final class BLEDiag: NSObject {
 
     func stop() {
         isEnabled = false
-        experimentActive = false
+        manualRequest = nil
+        resetHandoff()
         central?.stopScan()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
         chars = [:]
         readQueue = []
+        reading = nil
         ssid = nil; passphrase = nil
         log("Teşhis durduruldu")
     }
 
     func rereadAll() {
         guard let p = peripheral, p.state == .connected else { log("Kamera bağlı değil"); return }
+        guard !experimentActive else { return }
         readQueue = chars.values.filter { $0.properties.contains(.read) }
             .sorted { shortID($0.uuid) < shortID($1.uuid) }
         readNext()
     }
 
+    func joinCameraWiFi() {
+        guard manualRequest == nil, !experimentActive else { return }
+        if writeWifiOn(interactive: true, logIfUnavailable: false) { return }
+        let request = UUID()
+        manualRequest = request
+        start()
+        log("Bluetooth ve kamera Wi-Fi bilgileri bekleniyor")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self = self, self.manualRequest == request else { return }
+            self.manualRequest = nil
+            self.log("Bluetooth üzerinden Wi-Fi hazırlanamadı")
+            self.trySavedWiFi(interactive: true)
+        }
+    }
+
+    private func continueManualHandoff() {
+        guard manualRequest != nil, UIApplication.shared.applicationState == .active,
+              canStartHandoff, reading == nil else { return }
+        manualRequest = nil
+        writeWifiOn(interactive: true)
+    }
+
     /// Writes CC08 = 01 after `delay` seconds. A delay lets the tester lock the phone first.
     func runWifiExperiment(delay: TimeInterval) {
+        let request = handoffID
         var task = UIBackgroundTaskIdentifier.invalid
         let end = {
             if task != .invalid { UIApplication.shared.endBackgroundTask(task); task = .invalid }
@@ -83,25 +157,44 @@ final class BLEDiag: NSObject {
         task = UIApplication.shared.beginBackgroundTask(withName: "ble-wifi-test", expirationHandler: end)
         log("Wi-Fi denemesi \(Int(delay)) sn sonra" + (delay > 0 ? " → şimdi ekranı kilitleyin" : ""))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            self.writeWifiOn()
+            guard self.isEnabled, self.handoffID == request else { end(); return }
+            self.writeWifiOn(interactive: true)
             // keep the app awake long enough to see the status change and the join result
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { end() }
         }
     }
 
-    private func writeWifiOn() {
-        guard let p = peripheral, p.state == .connected, let c = chars["CC08"] else {
-            log("CC08 yok ya da kamera bağlı değil; yazılmadı"); return
+    @discardableResult
+    private func writeWifiOn(interactive: Bool, logIfUnavailable: Bool = true) -> Bool {
+        guard !experimentActive, reading == nil else { return false }
+        guard canStartHandoff, let p = peripheral, let c = chars["CC08"] else {
+            if logIfUnavailable { log("Kameranın Bluetooth üzerinden Wi-Fi açma özellikleri hazır değil") }
+            return false
         }
-        guard c.properties.contains(.write) else { log("CC08 yanıtlı yazmayı desteklemiyor; yazılmadı"); return }
-        guard chars["CC09"]?.isNotifying == true else {
-            log("CC09 bildirimi açık değil; yazılmadı (önce eşleştirmeyi tamamlayın)"); return
-        }
+        resetHandoff()
         experimentActive = true
-        joinRequested = false
-        ssid = nil; passphrase = nil
-        log("CC08 ← 01 yazılıyor (deneysel)")
+        interactiveHandoff = interactive
+        let request = handoffID
+        log("Bluetooth üzerinden kameranın Wi-Fi'si açılıyor (deneysel)")
         p.writeValue(Data([0x01]), for: c, type: .withResponse)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self = self, self.handoffID == request else { return }
+            self.log("Bluetooth ile Wi-Fi açma zaman aşımı")
+            self.failHandoff()
+        }
+        return true
+    }
+
+    private func failHandoff() {
+        let interactive = interactiveHandoff
+        resetHandoff()
+        trySavedWiFi(interactive: interactive)
+    }
+
+    private func trySavedWiFi(interactive: Bool) {
+        guard interactive || AppSettings.shared.cameraEnabled else { return }
+        log("Kayıtlı kamera ağı deneniyor")
+        WifiJoiner.joinSavedCamera(interactive: interactive) { [weak self] message in self?.log(message) }
     }
 
     // MARK: internals
@@ -126,10 +219,10 @@ final class BLEDiag: NSObject {
             log("Sisteme zaten bağlı cihaz bulundu: \(p.name ?? "?")")
             connect(p)
         }
-        // Scan as well: a saved identifier can go stale. Background scans without a service filter find nothing.
-        if peripheral?.state != .connected {
+        if peripheral == nil {
             log("Taranıyor (kamerada Bluetooth açık olmalı)")
-            c.scanForPeripherals(withServices: nil, options: nil)
+            let services = UIApplication.shared.applicationState == .active ? nil : BLEDiag.services
+            c.scanForPeripherals(withServices: services, options: nil)
         }
     }
 
@@ -142,6 +235,7 @@ final class BLEDiag: NSObject {
     private func discover(_ p: CBPeripheral) {
         chars = [:]
         readQueue = []
+        reading = nil
         p.discoverServices(nil)
     }
 
@@ -149,6 +243,19 @@ final class BLEDiag: NSObject {
         let s = u.uuidString.uppercased()
         if s.count == 36, s.hasPrefix("0000"), s.hasSuffix("-0000-1000-8000-00805F9B34FB") {
             return String(s.dropFirst(4).prefix(4))
+        }
+        let parts = s.split(separator: "-")
+        if parts.count == 5, parts[0].count == 8, parts[1].count == 4,
+           s.hasSuffix("-FFFF-FFFF-FFFFFFFFFFFF"), parts[0].hasPrefix("80") {
+            for family in ["CC", "DD", "FF", "EE"] where parts[1] == Substring(family + "00") {
+                let field = String(parts[0].suffix(4))
+                if field.hasPrefix(family) && field != family + "00" {
+                    return field
+                }
+                if field == family + "00" {
+                    return family + String(parts[0].dropFirst(2).prefix(2))
+                }
+            }
         }
         return s
     }
@@ -169,8 +276,10 @@ final class BLEDiag: NSObject {
     }
 
     private func readNext() {
-        guard let p = peripheral, p.state == .connected, !readQueue.isEmpty else { return }
-        p.readValue(for: readQueue.removeFirst())
+        guard reading == nil, let p = peripheral, p.state == .connected, !readQueue.isEmpty else { return }
+        let next = readQueue.removeFirst()
+        reading = next
+        p.readValue(for: next)
     }
 
     private func hint(_ error: Error) {
@@ -220,15 +329,20 @@ final class BLEDiag: NSObject {
                 joinRequested = true
                 ssid = nil; passphrase = nil
                 readQueue = ["CC06", "CC07"].compactMap { chars[$0] }
-                readNext()
             }
         }
         if experimentActive && joinRequested, let s = ssid, let p = passphrase {
-            experimentActive = false
+            let interactive = interactiveHandoff
+            guard s.hasPrefix("DIRECT-"), (8...63).contains(p.utf8.count) else {
+                log("Kameranın Wi-Fi bilgileri geçerli biçimde okunamadı")
+                failHandoff()
+                return
+            }
+            resetHandoff()
             log("Kameranın ağına katılma deneniyor")
-            WifiJoiner.join(ssid: s, passphrase: p, replacing: false) { [weak self] msg in
+            WifiJoiner.join(ssid: s, passphrase: p, interactive: interactive, viaBluetooth: true) { [weak self] msg in
                 self?.log("Katılma sonucu: \(msg)")
-                self?.probeCamera(after: 3)
+                if !AppSettings.shared.cameraEnabled { self?.probeCamera(after: 3) }
             }
         }
     }
@@ -287,17 +401,18 @@ extension BLEDiag: CBCentralManagerDelegate {
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
+        guard isEnabled, peripheral == nil else { return }
         guard let m = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, m.count >= 4 else { return }
         let b = [UInt8](m.prefix(4))
         guard b[0] == 0x2D, b[1] == 0x01 else { return }            // Sony company id 0x012D
         log("Sony reklamı: \(p.name ?? "?") RSSI \(rssi) veri \(hex(m))")
         guard b[2] == 0x03, b[3] == 0x00 else { return }            // device type: camera
         c.stopScan()
-        if let old = peripheral, old.identifier != p.identifier { c.cancelPeripheralConnection(old) }
         connect(p)
     }
 
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
+        guard isEnabled, p === peripheral else { return }
         c.stopScan()
         UserDefaults.standard.set(p.identifier.uuidString, forKey: BLEDiag.peripheralKey)
         log("BLE bağlandı: \(p.name ?? "?")")
@@ -310,9 +425,12 @@ extension BLEDiag: CBCentralManagerDelegate {
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard p === peripheral else { return }
+        resetHandoff()
         log("BLE koptu: \(error?.localizedDescription ?? "istek üzerine")")
         chars = [:]
         readQueue = []
+        reading = nil
         reconnect(p)
     }
 
@@ -320,7 +438,13 @@ extension BLEDiag: CBCentralManagerDelegate {
         guard isEnabled, p.identifier == peripheral?.identifier else { return }
         drops = drops.filter { Date().timeIntervalSince($0) < 20 } + [Date()]
         guard drops.count < 5 else {
-            log("20 sn içinde 5 kopma: yeniden deneme durdu. Eşleştirmeyi kontrol edip Durdur → Başlat yapın")
+            log("Bluetooth yeniden bağlanmadan önce 20 saniye bekliyor")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak p] in
+                guard let self = self, let p = p, self.isEnabled, self.peripheral === p,
+                      self.central?.state == .poweredOn, p.state == .disconnected else { return }
+                self.drops = []
+                self.connect(p)
+            }
             return
         }
         connect(p)
@@ -331,6 +455,7 @@ extension BLEDiag: CBCentralManagerDelegate {
 
 extension BLEDiag: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard isEnabled, p === peripheral else { return }
         if let e = error { log("Servis keşfi hatası: \(e.localizedDescription)"); return }
         let list = p.services ?? []
         pendingServices = list.count
@@ -339,6 +464,7 @@ extension BLEDiag: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
+        guard isEnabled, p === peripheral else { return }
         if let e = error { log("Özellik keşfi hatası \(s.uuid.uuidString): \(e.localizedDescription)") }
         for c in s.characteristics ?? [] {
             let id = shortID(c.uuid)
@@ -354,17 +480,22 @@ extension BLEDiag: CBPeripheralDelegate {
         for c in first + rest where !c.properties.intersection([.notify, .indicate]).isEmpty {
             p.setNotifyValue(true, for: c)
         }
-        rereadAll()
+        if manualRequest == nil { rereadAll() }
+        continueManualHandoff()
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
+        guard isEnabled, p === peripheral else { return }
         let id = shortID(c.uuid)
         if let e = error { log("\(id) bildirimine abone olunamadı: \(e.localizedDescription)"); hint(e) }
         else { log("\(id) bildirimi \(c.isNotifying ? "açık" : "kapalı")") }
+        continueManualHandoff()
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard isEnabled, p === peripheral else { return }
         let id = shortID(c.uuid)
+        if reading === c { reading = nil }
         if let e = error {
             log("\(id) okunamadı: \(e.localizedDescription)")
             hint(e)
@@ -373,13 +504,15 @@ extension BLEDiag: CBPeripheralDelegate {
             if c.isNotifying && UIApplication.shared.applicationState != .active { probeCamera() }
         }
         readNext()
+        continueManualHandoff()
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        guard isEnabled, p === peripheral else { return }
         if let e = error {
-            experimentActive = false
             log("\(shortID(c.uuid)) yazma reddedildi: \(e.localizedDescription)")
             hint(e)
+            if experimentActive { failHandoff() }
         } else {
             log("\(shortID(c.uuid)) yazma onaylandı (Wi-Fi'nin açıldığını CC09 gösterir)")
         }

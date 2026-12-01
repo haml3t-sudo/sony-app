@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 import NetworkExtension
 
 /// Joins the camera's Wi-Fi Direct network from inside the app (NEHotspotConfiguration, iOS 11+),
@@ -6,43 +6,60 @@ import NetworkExtension
 /// Needs the Hotspot Configuration entitlement; without it `apply` fails and we report that.
 enum WifiJoiner {
     private static var lastAttempt = Date.distantPast
+    private static var joining = false
+    private static var declinedSSID: String?
     private(set) static var lastResult = ""
 
-    static var isConfigured: Bool { return !AppSettings.shared.cameraSSID.trimmingCharacters(in: .whitespaces).isEmpty }
-
-    /// Throttled (once per 20 s) automatic join. Calls back on the main queue.
-    /// `force` (the Settings button) also removes this app's saved entry first, so iOS is asked
-    /// to switch again even if the device is currently on another Wi-Fi network.
-    static func joinIfNeeded(force: Bool = false, completion: ((String) -> Void)? = nil) {
-        let s = AppSettings.shared
-        let ssid = s.cameraSSID.trimmingCharacters(in: .whitespaces)
-        guard !ssid.isEmpty else { completion?("Kamera Wi-Fi adı girilmemiş"); return }
-        guard force || Date().timeIntervalSince(lastAttempt) > 20 else { return }
-        lastAttempt = Date()
-        join(ssid: ssid, passphrase: s.cameraPass, replacing: force, completion: completion)
+    static func recoverCamera() {
+        guard UIApplication.shared.applicationState == .active,
+              AppSettings.shared.cameraEnabled, !joining else { return }
+        if BLEDiag.shared.recoverWiFiIfEnabled() { return }
+        joinSavedCamera()
     }
 
-    /// A successful result only means iOS accepted the configuration, **not** that the device joined
-    /// (Apple's documentation for `apply`). The PTP/IP session is the proof of a working link.
-    static func join(ssid: String, passphrase pass: String, replacing: Bool, completion: ((String) -> Void)? = nil) {
-        let cfg = pass.isEmpty ? NEHotspotConfiguration(ssid: ssid)
-                               : NEHotspotConfiguration(ssid: ssid, passphrase: pass, isWEP: false)
-        cfg.joinOnce = false
-        let apply = {
-            NEHotspotConfigurationManager.shared.apply(cfg) { error in
-                let msg = describe(error as NSError?)
-                DispatchQueue.main.async {
-                    lastResult = msg
-                    CameraLink.shared.log("Wi-Fi: " + msg)
-                    completion?(msg)
-                }
-            }
+    static func joinSavedCamera(interactive: Bool = false, completion: ((String) -> Void)? = nil) {
+        let settings = AppSettings.shared
+        join(ssid: settings.cameraSSID.trimmingCharacters(in: .whitespacesAndNewlines),
+             passphrase: settings.cameraPass, interactive: interactive, completion: completion)
+    }
+
+    // Called on the main queue. The configuration persists across camera power cycles.
+    static func join(ssid: String, passphrase: String, interactive: Bool, viaBluetooth: Bool = false,
+                     completion: ((String) -> Void)? = nil) {
+        guard !ssid.isEmpty else { completion?("Kamera Wi-Fi adı girilmemiş"); return }
+        guard UIApplication.shared.applicationState == .active else {
+            completion?("Wi-Fi'ye katılmak için FilmLab'i açın"); return
         }
-        if replacing {
-            NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: ssid)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: apply)
-        } else {
-            apply()
+        guard !joining else { completion?("Wi-Fi katılma isteği zaten açık"); return }
+        if !interactive {
+            guard declinedSSID != ssid else { return }
+            guard viaBluetooth || Date().timeIntervalSince(lastAttempt) >= 15 else { return }
+        }
+        let configuration = passphrase.isEmpty ? NEHotspotConfiguration(ssid: ssid)
+            : NEHotspotConfiguration(ssid: ssid, passphrase: passphrase, isWEP: false)
+        configuration.joinOnce = false
+        joining = true
+        lastAttempt = Date()
+        NEHotspotConfigurationManager.shared.apply(configuration) { error in
+            DispatchQueue.main.async {
+                joining = false
+                lastAttempt = Date()
+                let e = error as NSError?
+                if e?.domain == NEHotspotConfigurationErrorDomain,
+                   e?.code == NEHotspotConfigurationError.userDenied.rawValue {
+                    declinedSSID = ssid
+                } else if e == nil || (e?.domain == NEHotspotConfigurationErrorDomain &&
+                                        e?.code == NEHotspotConfigurationError.alreadyAssociated.rawValue) {
+                    if declinedSSID == ssid { declinedSSID = nil }
+                    if AppSettings.shared.cameraEnabled, UIApplication.shared.applicationState == .active {
+                        CameraLink.shared.start()
+                    }
+                }
+                let message = describe(e)
+                lastResult = message
+                CameraLink.shared.log("Wi-Fi: " + message)
+                completion?(message)
+            }
         }
     }
 

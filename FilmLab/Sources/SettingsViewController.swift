@@ -65,7 +65,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         joinResult.textColor = Theme.dim
         joinResult.font = UIFont.systemFont(ofSize: 12)
         joinResult.text = WifiJoiner.lastResult.isEmpty
-            ? "Bir kez girin: uygulama açılınca ve kamera bulunamayınca kameranın ağına katılmayı dener."
+            ? "Kamera ağını bir kez kaydedin. FilmLab bağlantı kopunca yeniden katılmayı dener."
             : WifiJoiner.lastResult
         stack.addArrangedSubview(joinResult)
         field(hostField, "Kamera IP (boş = otomatik)", s.cameraHost, keyboard: .numbersAndPunctuation)
@@ -157,13 +157,17 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
 
     @objc private func joinNow() {
         view.endEditing(true)
-        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespaces)
+        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         s.cameraPass = wifiPassField.text ?? ""
+        guard !s.cameraSSID.isEmpty else {
+            joinResult.text = "Kamerada Wi-Fi Direct Bilgisi ekranındaki ağ adını girin."
+            return
+        }
+        camSwitch.isOn = true
+        s.cameraEnabled = true
         joinResult.text = "Bağlanılıyor…"
-        WifiJoiner.joinIfNeeded(force: true) { [weak self] msg in
+        WifiJoiner.joinSavedCamera(interactive: true) { [weak self] msg in
             self?.joinResult.text = msg
-            CameraLink.shared.stop()
-            if AppSettings.shared.cameraEnabled { CameraLink.shared.start() }
         }
     }
 
@@ -177,7 +181,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         s.cameraEnabled = camSwitch.isOn
         s.autoOpen = autoSwitch.isOn
         s.cameraHost = (hostField.text ?? "").trimmingCharacters(in: .whitespaces)
-        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespaces)
+        s.cameraSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         s.cameraPass = wifiPassField.text ?? ""
         dismiss(animated: true) { self.onClose?() }
     }

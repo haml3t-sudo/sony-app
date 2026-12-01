@@ -11,7 +11,7 @@ final class BLEDiagViewController: UIViewController {
 
         let top = row([("Başlat", #selector(startTapped)), ("Durdur", #selector(stopTapped)),
                        ("Tekrar oku", #selector(readTapped))])
-        let mid = row([("Wi-Fi aç (deney)", #selector(wifiTapped)), ("Kilitli deney", #selector(lockedWifiTapped))])
+        let mid = row([("Wi-Fi'ye katıl (deney)", #selector(wifiTapped)), ("Kilitli deney", #selector(lockedWifiTapped))])
         let bottom = row([("Günlüğü paylaş", #selector(shareTapped(_:))), ("Temizle", #selector(clearTapped))])
 
         text.isEditable = false
@@ -20,7 +20,19 @@ final class BLEDiagViewController: UIViewController {
         text.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         text.layer.cornerRadius = 10
 
-        let stack = UIStackView(arrangedSubviews: [top, mid, bottom, text])
+        let autoLabel = UILabel()
+        autoLabel.text = "Bluetooth ile yeniden bağlan (deneysel)"
+        autoLabel.textColor = Theme.text
+        autoLabel.font = .systemFont(ofSize: 13)
+        autoLabel.numberOfLines = 0
+        let autoSwitch = UISwitch()
+        autoSwitch.isOn = BLEDiag.shared.autoHandoffEnabled
+        autoSwitch.addTarget(self, action: #selector(autoHandoffChanged(_:)), for: .valueChanged)
+        let autoRow = UIStackView(arrangedSubviews: [autoLabel, autoSwitch])
+        autoRow.alignment = .center
+        autoRow.spacing = 8
+
+        let stack = UIStackView(arrangedSubviews: [top, mid, autoRow, bottom, text])
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -59,10 +71,14 @@ final class BLEDiagViewController: UIViewController {
         text.scrollRangeToVisible(NSRange(location: max(0, (text.text as NSString).length - 1), length: 1))
     }
 
+    @objc private func autoHandoffChanged(_ sender: UISwitch) {
+        BLEDiag.shared.autoHandoffEnabled = sender.isOn
+    }
+
     @objc private func startTapped() { BLEDiag.shared.start() }
     @objc private func stopTapped() { BLEDiag.shared.stop() }
     @objc private func readTapped() { BLEDiag.shared.rereadAll() }
-    @objc private func wifiTapped() { confirmExperiment(delay: 0) }
+    @objc private func wifiTapped() { BLEDiag.shared.joinCameraWiFi() }
     @objc private func lockedWifiTapped() { confirmExperiment(delay: 15) }
     @objc private func clearTapped() { BLELog.shared.clear() }
 

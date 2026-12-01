@@ -28,7 +28,8 @@ Fiziksel deklanşörün BLE bildirimi ürettiğine dair a6700 için kaynak bulun
 
 Ayarlar → **Bluetooth teşhisi (deneysel)**.
 
-- Yalnızca keşfeder, okur, bildirimlere abone olur. Tek yazma, onay isteyen `CC08 = 01` deneyidir.
+- Ayarlar → Kamera Wi-Fi’sine şimdi bağlan, kayıtlı ağı silmeden iOS katılma isteğini başlatır. Yeşil kamera durumu PTP oturumunu doğrular.
+- Bluetooth teşhisinde **Wi-Fi’ye katıl (deney)** eşleşen kameradan ağ bilgilerini okumayı dener. **Bluetooth ile yeniden bağlan (deneysel)** açılırsa FilmLab öndeyken PTP bağlantısı kaybolduğunda aynı komut otomatik denenir.
 - Şifre ve SSID günlüğe yazılmaz. Listede olmayan değerlerin yalnızca uzunluğu yazılır.
 - Günlük: `Documents/ble-log.txt`. Her satırda uygulama durumu (ön/arka), kilit durumu ve Wi-Fi IP'si var. "kilitli" bilgisi yalnızca parola açıksa ve kilitten yaklaşık 10 sn sonra doğrudur.
 - Arka planda bildirim gelince TCP 15740 yoklanır.
