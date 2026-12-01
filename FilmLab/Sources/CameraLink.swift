@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// Sony a6700 "PC Remote" client over PTP/IP.
 ///
@@ -263,24 +264,90 @@ final class CameraLink {
             if reply.code == 0x2009 { return nil } // object no longer exists
             guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "Fotoğraf bilgisi") }
             let info = try PTPObjectInfo.parse(reply.data)
-            guard info.size > 0, info.format == PTPCode.formatJPEG else { return nil }
+            guard info.size > 0, self.isCardJPEG(info) else { return nil }
             return CardPhoto(handle: handle, info: info)
         }, completion: completion)
     }
 
-    func cardThumbnail(_ id: UUID, handle: UInt32, completion: @escaping (Result<Data?, Error>) -> Void) {
-        enqueueCard(id, operation: {
-            var data = Data()
-            let limit = 512 * 1024
-            let reply = try self.transact(PTPCode.getThumb, [handle]) { chunk in
-                if data.count <= limit && chunk.count <= limit - data.count {
-                    data.append(chunk)
-                } else if data.count <= limit {
-                    data = Data(count: limit + 1)
-                }
+    private func isCardJPEG(_ info: PTPObjectInfo) -> Bool {
+        info.format == PTPCode.formatJPEG ||
+            ["jpg", "jpeg"].contains((info.filename as NSString).pathExtension.lowercased())
+    }
+
+    private func readCardThumbnail(_ handle: UInt32) throws -> Data? {
+        var data = Data()
+        let limit = 512 * 1024
+        var overflow = false
+        let reply = try transact(PTPCode.getThumb, [handle]) { chunk in
+            guard !overflow else { return }
+            guard chunk.count <= limit - data.count else {
+                overflow = true
+                data.removeAll()
+                return
             }
-            return reply.code == PTPCode.ok && !data.isEmpty && data.count <= limit ? data : nil
+            data.append(chunk)
+        }
+        return reply.code == PTPCode.ok && !data.isEmpty && !overflow ? data : nil
+    }
+
+    func cardPreview(_ id: UUID, photo: CardPhoto, maxPixelSize: Int,
+                     completion: @escaping (Result<CGImage, Error>) -> Void) {
+        enqueueCard(id, operation: {
+            try autoreleasepool {
+                try self.readCardPreview(photo, maxPixelSize: maxPixelSize)
+            }
         }, completion: completion)
+    }
+
+    private func readCardPreview(_ photo: CardPhoto, maxPixelSize: Int) throws -> CGImage {
+        let openOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        func thumbnail(from source: CGImageSource) -> CGImage? {
+            CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+        }
+
+        let cameraThumbnail = try readCardThumbnail(photo.handle)
+            .flatMap { CGImageSourceCreateWithData($0 as CFData, openOptions) }
+            .flatMap(thumbnail)
+        let usableSize = maxPixelSize <= 160 ? 96 : 480
+        if let image = cameraThumbnail, max(image.width, image.height) >= usableSize { return image }
+
+        // Use a small, bounded on-disk copy when the camera thumbnail is missing or
+        // too small. ImageIO decodes only a scaled image; nothing is added to Gallery.
+        let limit: UInt64 = 48 * 1024 * 1024
+        guard UInt64(photo.info.size) <= limit else {
+            if let image = cameraThumbnail { return image }
+            throw PTPError.protocolError("önizleme için JPEG çok büyük")
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        let fm = FileManager.default
+        guard fm.createFile(atPath: file.path, contents: nil) else {
+            throw PTPError.protocolError("geçici önizleme dosyası oluşturulamadı")
+        }
+        defer { try? fm.removeItem(at: file) }
+        guard let output = try? FileHandle(forWritingTo: file) else {
+            throw PTPError.protocolError("önizleme dosyası açılamadı")
+        }
+        defer { output.closeFile() }
+        var written: UInt64 = 0
+        var overflow = false
+        let reply = try transact(PTPCode.getObject, [photo.handle], timeout: 15) { chunk in
+            guard !overflow else { return }
+            guard UInt64(chunk.count) <= limit - written else { overflow = true; return }
+            output.write(chunk)
+            written += UInt64(chunk.count)
+        }
+        if reply.code == PTPCode.ok, !overflow, written == UInt64(photo.info.size),
+           let source = CGImageSourceCreateWithURL(file as CFURL, openOptions),
+           let image = thumbnail(from: source) { return image }
+        if let image = cameraThumbnail { return image }
+        if reply.code != PTPCode.ok { throw PTPError.response(reply.code, "Fotoğraf önizlemesi") }
+        throw PTPError.protocolError("JPEG önizlemesi oluşturulamadı")
     }
 
     func downloadCardPhoto(_ id: UUID, photo: CardPhoto, completion: @escaping (Result<Bool, Error>) -> Void) {
@@ -289,7 +356,7 @@ final class CameraLink {
             let reply = try self.transact(PTPCode.getObjectInfo, [photo.handle])
             guard reply.code == PTPCode.ok else { throw PTPError.response(reply.code, "Fotoğraf bilgisi") }
             let info = try PTPObjectInfo.parse(reply.data)
-            guard info.format == PTPCode.formatJPEG, info.filename == photo.info.filename,
+            guard self.isCardJPEG(info), info.filename == photo.info.filename,
                   info.size == photo.info.size else { throw PTPError.protocolError("kart içeriği değişti, listeyi yenileyin") }
             let result = try self.download(info, handle: photo.handle, skipIfKnown: false, diagnostic: nil)
             if result == .discarded { throw PTPError.protocolError("fotoğraf eksiksiz kaydedilemedi") }

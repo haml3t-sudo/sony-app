@@ -4,7 +4,7 @@ import ImageIO
 final class GalleryViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var onPick: ((PhotoItem) -> Void)?
     private var items: [PhotoItem] = []
-    private let seg = UISegmentedControl(items: ["Tümü", "Kamera", "Gelen", "Favori"])
+    private let seg = UISegmentedControl(items: ["Tümü", "İndirilen", "Gelen", "Favori"])
     private var collection: UICollectionView!
     private let cache = NSCache<NSString, UIImage>()
     private let thumbQueue = DispatchQueue(label: "thumbs", qos: .userInitiated, attributes: .concurrent)
@@ -25,7 +25,20 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
         seg.selectedSegmentIndex = 0
         seg.tintColor = Theme.accent
         seg.addTarget(self, action: #selector(reload), for: .valueChanged)
-        navigationItem.titleView = seg
+        seg.accessibilityLabel = "FilmLab galeri filtresi"
+
+        let cardButton = UIButton(type: .system)
+        cardButton.setTitle("Kamera kartını aç", for: .normal)
+        cardButton.setTitleColor(Theme.bg, for: .normal)
+        cardButton.backgroundColor = Theme.accent
+        cardButton.layer.cornerRadius = 8
+        cardButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        cardButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        cardButton.titleLabel?.numberOfLines = 0
+        cardButton.titleLabel?.textAlignment = .center
+        cardButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        cardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        cardButton.addTarget(self, action: #selector(openCameraCard), for: .touchUpInside)
 
         let layout = UICollectionViewFlowLayout()
         layout.minimumInteritemSpacing = 4; layout.minimumLineSpacing = 4
@@ -34,12 +47,26 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
         collection.register(ThumbCell.self, forCellWithReuseIdentifier: "c")
         collection.dataSource = self; collection.delegate = self
         collection.contentInset = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
-        view.addSubview(collection)
-        collection.pin(to: view)
-
         empty.textColor = Theme.dim; empty.textAlignment = .center; empty.numberOfLines = 0
-        view.addSubview(empty)
-        empty.pin(to: view, insets: UIEdgeInsets(top: 0, left: 40, bottom: 0, right: 40))
+        empty.isUserInteractionEnabled = false
+        let photoArea = UIView()
+        photoArea.addSubview(collection)
+        collection.pin(to: photoArea)
+        photoArea.addSubview(empty)
+        empty.pin(to: photoArea, insets: UIEdgeInsets(top: 0, left: 24, bottom: 0, right: 24))
+
+        let content = UIStackView(arrangedSubviews: [cardButton, seg, photoArea])
+        content.axis = .vertical
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            content.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+        ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .photosChanged, object: nil)
         reload()
@@ -47,10 +74,14 @@ final class GalleryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func close() { dismiss(animated: true) }
 
+    @objc private func openCameraCard() {
+        navigationController?.pushViewController(CameraCardViewController(), animated: true)
+    }
+
     @objc private func importPhotos() {
         let anchor = navigationController?.navigationBar ?? view!
         PhotoImporter.present(from: self, sourceView: anchor, browseCamera: { [weak self] in
-            self?.navigationController?.pushViewController(CameraCardViewController(), animated: true)
+            self?.openCameraCard()
         }) { [weak self] n in
             guard let self = self else { return }
             self.toast(n > 0 ? "\(n) fotoğraf eklendi" : "Yeni fotoğraf eklenmedi")

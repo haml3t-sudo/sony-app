@@ -1,8 +1,10 @@
 import UIKit
-import ImageIO
 
-final class CameraCardViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
-    private let table = UITableView()
+final class CameraCardViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private let grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    private var selecting = false
+    private var previewOpen = false
+    private var lastGridWidth: CGFloat = 0
     private let status = UILabel()
     private let progress = UIProgressView(progressViewStyle: .default)
     private let actions = UIStackView()
@@ -10,7 +12,6 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
     private let selectedButton = UIButton(type: .system)
     private let allButton = UIButton(type: .system)
     private let thumbnails = NSCache<NSNumber, UIImage>()
-    private let decodeQueue = DispatchQueue(label: "camera.card.thumbnails", qos: .utility)
 
     private var session: UUID?
     private var handles: [UInt32] = []
@@ -39,15 +40,13 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
         status.adjustsFontForContentSizeCategory = true
         status.accessibilityTraits.insert(.updatesFrequently)
 
-        table.backgroundColor = Theme.bg
-        table.separatorColor = Theme.chip
-        table.rowHeight = UITableView.automaticDimension
-        table.estimatedRowHeight = 62
-        table.tableFooterView = UIView()
-        table.register(CameraCardCell.self, forCellReuseIdentifier: "photo")
-        table.dataSource = self
-        table.delegate = self
-        table.allowsMultipleSelection = true
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Seç", style: .plain,
+                                                                  target: self, action: #selector(toggleSelection))
+        grid.backgroundColor = Theme.bg
+        grid.register(CameraCardCell.self, forCellWithReuseIdentifier: "photo")
+        grid.dataSource = self
+        grid.delegate = self
+        grid.accessibilityLabel = "Kamera kartındaki JPEG’ler"
 
         configure(more, title: "Daha fazla yükle", action: #selector(loadMore))
         configure(selectedButton, title: "Seçilenleri indir", action: #selector(downloadSelected))
@@ -60,7 +59,7 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
         progress.trackTintColor = Theme.chip
         progress.isHidden = true
         progress.accessibilityLabel = "Kart aktarım ilerlemesi"
-        let stack = UIStackView(arrangedSubviews: [status, progress, table, more, actions])
+        let stack = UIStackView(arrangedSubviews: [status, progress, grid, more, actions])
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -82,6 +81,10 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
         let axis: NSLayoutConstraint.Axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             && view.bounds.width < 650 ? .vertical : .horizontal
         if actions.axis != axis { actions.axis = axis }
+        if grid.bounds.width != lastGridWidth {
+            lastGridWidth = grid.bounds.width
+            grid.collectionViewLayout.invalidateLayout()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -113,7 +116,8 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
         missingThumbnails = []
         thumbnails.removeAllObjects()
         nextHandle = 0
-        table.reloadData()
+        selecting = false
+        grid.reloadData()
         loading = true
         status.text = "SD kart açılıyor… Canlı çekim aktarımı bu ekran açıkken duraklatılır."
         session = CameraLink.shared.openCard { [weak self] result in
@@ -169,7 +173,10 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
         selectedButton.setTitleColor(Theme.dim, for: .disabled)
         actions.isHidden = session == nil || (photos.isEmpty && !loading && nextHandle >= handles.count)
         progress.isHidden = !downloading
-        table.allowsSelection = ready
+        grid.allowsSelection = session != nil && !downloading
+        navigationItem.rightBarButtonItem?.isEnabled = session != nil && !photos.isEmpty && !downloading
+        navigationItem.rightBarButtonItem?.title = selecting ? "Bitti" : "Seç"
+        selectedButton.isHidden = !selecting
     }
 
     @objc private func loadMore() {
@@ -183,6 +190,10 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
     private func readPage(_ id: UUID, end: Int) {
         guard id == session else { return }
         guard nextHandle < end else {
+            if photos.isEmpty && nextHandle < handles.count {
+                readPage(id, end: min(nextHandle + 24, handles.count))
+                return
+            }
             loading = false
             if photos.isEmpty && nextHandle == handles.count {
                 status.text = "Kartta JPEG bulunamadı."
@@ -201,90 +212,112 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
             case .success(let photo):
                 self.nextHandle += 1
                 if let photo = photo {
-                    let index = IndexPath(row: self.photos.count, section: 0)
+                    let index = IndexPath(item: self.photos.count, section: 0)
                     self.photos.append(photo)
-                    self.table.insertRows(at: [index], with: .none)
+                    self.grid.insertItems(at: [index])
+                    self.updateControls()
                 }
                 self.readPage(id, end: end)
             case .failure(let error):
                 self.loading = false
-                self.status.text = "Liste tamamlanamadı. \(error)"
+                self.status.text = "Kart listesi okunamadı. \(error)"
                 self.updateControls()
             }
         }
     }
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { return photos.count }
+    @objc private func toggleSelection() {
+        selecting.toggle()
+        if !selecting { selected.removeAll() }
+        grid.reloadData()
+        updateControls()
+    }
 
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "photo", for: indexPath) as! CameraCardCell
-        let photo = photos[indexPath.row]
-        cell.name.text = photo.info.filename.isEmpty ? "JPEG \(photo.handle)" : photo.info.filename
-        cell.detail.text = ByteCountFormatter.string(fromByteCount: Int64(photo.info.size), countStyle: .file)
-        cell.accessibilityLabel = cell.name.text
-        cell.accessibilityValue = cell.detail.text
-        cell.preview.image = thumbnails.object(forKey: NSNumber(value: photo.handle))
-        cell.showSelection(selected.contains(photo.handle))
+    func collectionView(_ view: UICollectionView, numberOfItemsInSection section: Int) -> Int { return photos.count }
+
+    func collectionView(_ view: UICollectionView, layout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let width = view.bounds.width
+        let columns: CGFloat = width >= 650 ? 5 : (width >= 450 ? 4 : 3)
+        let side = max(1, floor((width - (columns - 1) * 4) / columns))
+        return CGSize(width: side, height: side)
+    }
+
+    func collectionView(_ view: UICollectionView, layout: UICollectionViewLayout,
+                        minimumInteritemSpacingForSectionAt section: Int) -> CGFloat { return 4 }
+
+    func collectionView(_ view: UICollectionView, layout: UICollectionViewLayout,
+                        minimumLineSpacingForSectionAt section: Int) -> CGFloat { return 4 }
+
+    func collectionView(_ view: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = view.dequeueReusableCell(withReuseIdentifier: "photo", for: indexPath) as! CameraCardCell
+        let photo = photos[indexPath.item]
+        let name = photo.info.filename.isEmpty ? "JPEG \(photo.handle)" : photo.info.filename
+        cell.name.text = name
+        cell.accessibilityLabel = name
+        cell.accessibilityHint = selecting ? "Fotoğrafı seçer veya seçimden çıkarır" : "Büyük önizlemeyi açar"
+        cell.setImage(thumbnails.object(forKey: NSNumber(value: photo.handle)))
+        cell.showSelection(selecting: selecting, selected: selected.contains(photo.handle))
         return cell
     }
 
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        selected.insert(photos[indexPath.row].handle)
-        (tableView.cellForRow(at: indexPath) as? CameraCardCell)?.showSelection(true)
+    func collectionView(_ view: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        view.deselectItem(at: indexPath, animated: false)
+        let photo = photos[indexPath.item]
+        guard selecting else { openPreview(photo); return }
+        if !selected.insert(photo.handle).inserted { selected.remove(photo.handle) }
+        (view.cellForItem(at: indexPath) as? CameraCardCell)?
+            .showSelection(selecting: true, selected: selected.contains(photo.handle))
         updateControls()
     }
 
-    func tableView(_ tableView: UITableView, didDeselectRowAt indexPath: IndexPath) {
-        selected.remove(photos[indexPath.row].handle)
-        (tableView.cellForRow(at: indexPath) as? CameraCardCell)?.showSelection(false)
-        updateControls()
-    }
-
-    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+    func collectionView(_ view: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         DispatchQueue.main.async { [weak self] in self?.loadVisibleThumbnail() }
     }
 
     private func loadVisibleThumbnail() {
-        guard let id = session, !readingThumbnail && !loading && !downloading else { return }
-        let visible = table.indexPathsForVisibleRows ?? []
-        guard let index = visible.first(where: {
-            guard photos.indices.contains($0.row) else { return false }
-            let handle = photos[$0.row].handle
+        guard let id = session, !readingThumbnail && !downloading && !previewOpen else { return }
+        guard let index = grid.indexPathsForVisibleItems.sorted().first(where: {
+            guard photos.indices.contains($0.item) else { return false }
+            let handle = photos[$0.item].handle
             return !missingThumbnails.contains(handle) && thumbnails.object(forKey: NSNumber(value: handle)) == nil
         }) else { return }
-        let handle = photos[index.row].handle
+        let photo = photos[index.item]
         readingThumbnail = true
-        CameraLink.shared.cardThumbnail(id, handle: handle) { [weak self] result in
+        CameraLink.shared.cardPreview(id, photo: photo, maxPixelSize: 160) { [weak self] result in
             guard let self = self, self.session == id else { return }
-            guard case .success(let data?) = result else {
-                self.finishThumbnail(nil, id: id, handle: handle)
-                return
+            self.readingThumbnail = false
+            if case .success(let image) = result {
+                let preview = UIImage(cgImage: image)
+                self.thumbnails.setObject(preview, forKey: NSNumber(value: photo.handle), cost: image.bytesPerRow * image.height)
+                (self.grid.cellForItem(at: index) as? CameraCardCell)?.setImage(preview)
+            } else {
+                self.missingThumbnails.insert(photo.handle)
             }
-            self.decodeQueue.async {
-                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                 kCGImageSourceCreateThumbnailWithTransform: true,
-                                                 kCGImageSourceThumbnailMaxPixelSize: 112]
-                let image = CGImageSourceCreateWithData(data as CFData, nil)
-                    .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
-                    .map { UIImage(cgImage: $0) }
-                DispatchQueue.main.async { [weak self] in self?.finishThumbnail(image, id: id, handle: handle) }
-            }
+            self.loadVisibleThumbnail()
         }
     }
 
-    private func finishThumbnail(_ image: UIImage?, id: UUID, handle: UInt32) {
-        guard session == id else { return }
-        readingThumbnail = false
-        if let image = image {
-            thumbnails.setObject(image, forKey: NSNumber(value: handle), cost: 112 * 112 * 4)
-            if let row = photos.firstIndex(where: { $0.handle == handle }) {
-                let cell = table.cellForRow(at: IndexPath(row: row, section: 0)) as? CameraCardCell
-                cell?.preview.image = image
-            }
-        } else {
-            missingThumbnails.insert(handle)
+    private func openPreview(_ photo: CameraLink.CardPhoto) {
+        guard let id = session, !previewOpen else { return }
+        previewOpen = true
+        let cached = thumbnails.object(forKey: NSNumber(value: photo.handle))
+        let controller = CameraCardPreviewViewController(title: photo.info.filename, placeholder: cached)
+        controller.onClose = { [weak self] in
+            self?.previewOpen = false
+            self?.loadVisibleThumbnail()
         }
-        loadVisibleThumbnail()
+        let nav = UINavigationController(rootViewController: controller)
+        nav.navigationBar.barStyle = .black
+        nav.navigationBar.tintColor = Theme.accent
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
+        CameraLink.shared.cardPreview(id, photo: photo, maxPixelSize: 1024) { [weak controller] result in
+            switch result {
+            case .success(let image): controller?.show(UIImage(cgImage: image), message: nil)
+            case .failure(let error): controller?.show(cached, message: "Önizleme açılamadı. \(error)")
+            }
+        }
     }
 
     @objc private func downloadSelected() {
@@ -355,54 +388,143 @@ final class CameraCardViewController: UIViewController, UITableViewDataSource, U
 }
 
 
-private final class CameraCardCell: UITableViewCell {
-    let preview = UIImageView()
+private final class CameraCardCell: UICollectionViewCell {
     let name = UILabel()
-    let detail = UILabel()
+    private let preview = UIImageView()
     private let check = UILabel()
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = Theme.panel
-        selectionStyle = .none
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = Theme.panel
+        contentView.layer.cornerRadius = 6
+        contentView.clipsToBounds = true
         isAccessibilityElement = true
-
-        preview.backgroundColor = Theme.chip
+        accessibilityTraits = .button
         preview.contentMode = .scaleAspectFill
         preview.clipsToBounds = true
-        preview.layer.cornerRadius = 6
-        name.font = .preferredFont(forTextStyle: .subheadline)
-        name.textColor = Theme.text
-        name.numberOfLines = 2
-        detail.font = .preferredFont(forTextStyle: .caption1)
-        detail.textColor = Theme.dim
-        name.adjustsFontForContentSizeCategory = true
-        detail.adjustsFontForContentSizeCategory = true
-        check.textAlignment = .center
-        check.font = .systemFont(ofSize: 19, weight: .semibold)
-        let metadata = UIStackView(arrangedSubviews: [name, detail])
-        metadata.axis = .vertical
-        metadata.spacing = 3
+        contentView.addSubview(preview)
+        preview.pin(to: contentView)
 
-        let row = UIStackView(arrangedSubviews: [preview, metadata, check])
-        row.alignment = .center
-        row.spacing = 12
-        contentView.addSubview(row)
-        row.pin(to: contentView, insets: UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10))
+        name.font = .preferredFont(forTextStyle: .caption2)
+        name.textColor = Theme.dim
+        name.textAlignment = .center
+        name.lineBreakMode = .byTruncatingMiddle
+        name.adjustsFontForContentSizeCategory = true
+        name.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(name)
+
+        check.textAlignment = .center
+        check.font = .systemFont(ofSize: 16, weight: .semibold)
+        check.layer.cornerRadius = 12
+        check.clipsToBounds = true
+        check.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(check)
         NSLayoutConstraint.activate([
-            preview.widthAnchor.constraint(equalToConstant: 48),
-            preview.heightAnchor.constraint(equalToConstant: 44),
-            check.widthAnchor.constraint(equalToConstant: 26),
+            name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+            name.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            check.widthAnchor.constraint(equalToConstant: 24),
+            check.heightAnchor.constraint(equalToConstant: 24),
+            check.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            check.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("Storyboard is not supported") }
 
-    func showSelection(_ selected: Bool) {
+    func setImage(_ image: UIImage?) {
+        preview.image = image
+        name.isHidden = image != nil
+    }
+
+    func showSelection(selecting: Bool, selected: Bool) {
+        check.isHidden = !selecting
         check.text = selected ? "✓" : "○"
-        check.textColor = selected ? Theme.accent : Theme.dim
-        backgroundColor = selected ? Theme.chip : Theme.panel
+        check.textColor = selected ? Theme.bg : Theme.text
+        check.backgroundColor = selected ? Theme.accent : Theme.bg
         if selected { accessibilityTraits.insert(.selected) }
         else { accessibilityTraits.remove(.selected) }
     }
+}
+
+private final class CameraCardPreviewViewController: UIViewController, UIScrollViewDelegate {
+    var onClose: (() -> Void)?
+    private let scroll = UIScrollView()
+    private let imageView = UIImageView()
+    private let status = UILabel()
+
+    init(title: String, placeholder: UIImage?) {
+        super.init(nibName: nil, bundle: nil)
+        self.title = title.isEmpty ? "Önizleme" : title
+        show(placeholder, message: "Önizleme yükleniyor…")
+    }
+
+    required init?(coder: NSCoder) { fatalError("Storyboard is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.bg
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Kapat", style: .done, target: self, action: #selector(close))
+        imageView.contentMode = .scaleAspectFit
+        imageView.accessibilityLabel = title
+        imageView.isAccessibilityElement = true
+        scroll.delegate = self
+        scroll.maximumZoomScale = 3
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        scroll.addSubview(imageView)
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+
+        status.font = .preferredFont(forTextStyle: .footnote)
+        status.adjustsFontForContentSizeCategory = true
+        status.textColor = Theme.dim
+        status.numberOfLines = 0
+        status.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [scroll, status])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+        ])
+    }
+
+    func show(_ image: UIImage?, message: String?) {
+        imageView.image = image
+        status.text = message
+        status.isHidden = message == nil
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        return imageView.image == nil ? nil : imageView
+    }
+
+    @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
+        guard imageView.image != nil else { return }
+        if scroll.zoomScale > 1 {
+            scroll.setZoomScale(1, animated: true)
+        } else {
+            let point = gesture.location(in: imageView)
+            let width = scroll.bounds.width / 2
+            let height = scroll.bounds.height / 2
+            scroll.zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2,
+                                   width: width, height: height), animated: true)
+        }
+    }
+
+    @objc private func close() { dismiss(animated: true, completion: onClose) }
 }
