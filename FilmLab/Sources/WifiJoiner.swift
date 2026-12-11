@@ -5,6 +5,8 @@ import NetworkExtension
 /// so the user does not have to pick "DIRECT-…" in Settings every time.
 /// Needs the Hotspot Configuration entitlement; without it `apply` fails and we report that.
 enum WifiJoiner {
+    // iOS 12 returns this NSError domain but does not export the SDK constant.
+    private static let hotspotErrorDomain = "NEHotspotConfigurationErrorDomain"
     private static var lastAttempt = Date.distantPast
     private static var joining = false
     private static var declinedSSID: String?
@@ -47,10 +49,10 @@ enum WifiJoiner {
                 joining = false
                 lastAttempt = Date()
                 let e = error as NSError?
-                if e?.domain == NEHotspotConfigurationErrorDomain,
+                if e?.domain == hotspotErrorDomain,
                    e?.code == NEHotspotConfigurationError.userDenied.rawValue {
                     declinedSSID = ssid
-                } else if e == nil || (e?.domain == NEHotspotConfigurationErrorDomain &&
+                } else if e == nil || (e?.domain == hotspotErrorDomain &&
                                         e?.code == NEHotspotConfigurationError.alreadyAssociated.rawValue) {
                     if declinedSSID == ssid { declinedSSID = nil }
                     if AppSettings.shared.cameraEnabled, UIApplication.shared.applicationState == .active {
@@ -69,7 +71,7 @@ enum WifiJoiner {
         guard let e = error else {
             return "iOS katılma isteğini kabul etti. Kamera bağlantısı doğrulanıyor."
         }
-        if e.domain == NEHotspotConfigurationErrorDomain {
+        if e.domain == hotspotErrorDomain {
             switch e.code {
             case NEHotspotConfigurationError.alreadyAssociated.rawValue:
                 return "Cihaz bu ağla zaten ilişkili"
